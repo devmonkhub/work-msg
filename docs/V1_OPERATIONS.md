@@ -2,7 +2,7 @@
 
 ## Размещение
 
-Предусмотрен один экземпляр Fastify с SQLite и отдельным каталогом вложений. Reverse proxy обслуживает собранный клиент и проксирует `/api/v1/`, `/socket.io/` и служебные `/health/` на Fastify. Для `/socket.io/` нужны WebSocket Upgrade и HTTP long polling. Клиент в рабочей сборке по умолчанию использует origin страницы. Лимит тела запроса на прокси должен пропускать 25 МиБ для POST вложений. Ограничения частоты и параллельности загрузок задаются на существующем прокси. Все адреса приложения и медиасервера должны быть доступны через WireGuard.
+Предусмотрен один экземпляр Fastify с SQLite и отдельным каталогом вложений. Reverse proxy обслуживает собранный клиент и проксирует `/api/v1/`, `/socket.io/` и служебные `/health/` на Fastify. Для `/socket.io/` нужны WebSocket Upgrade и HTTP long polling. Клиент в рабочей сборке по умолчанию использует origin страницы. Для пакетных загрузок лимит тела запроса на прокси должен пропускать до 101 МиБ. Ограничения частоты и параллельности загрузок задаются на существующем прокси. Все адреса приложения и медиасервера должны быть доступны через WireGuard.
 
 Для рабочего запуска требуются `NODE_ENV=production`, `CLIENT_ORIGIN=https://…`, отдельный секрет `SESSION_SECRET`, параметры Keycloak, абсолютный `DATABASE_PATH` и абсолютный `ATTACHMENT_DIRECTORY` на постоянном носителе. У пользователя процесса должны быть права записи в эти каталоги. SQLite, её журналы и файлы хранятся вне каталога выкладываемого релиза.
 
@@ -37,7 +37,8 @@
 | `POST /api/v1/messages/:id/reactions`, `POST /api/v1/messages/:id/pin`, `GET /api/v1/conversations/:id/messages/pinned` | Реакции и закрепления |
 | `POST /api/v1/conversations/:id/read` | Позиция прочтения |
 | `POST /api/v1/conversations/:id/attachments` | Тело `application/octet-stream`, параметры `name` и `clientMessageId` |
-| `GET /api/v1/messages/:id/attachment` | Авторизованная выдача, `preview=1` для PNG/JPEG |
+| `POST /api/v1/conversations/:id/attachment-batch` | Одно сообщение с подписью и до четырёх файлов. Тело `application/octet-stream` содержит длину JSON-манифеста (4 байта, big-endian), манифест (`clientMessageId`, `caption`, необязательный `replyToMessageId`, массив `files` с `name` и `size`) и байты файлов в том же порядке |
+| `GET /api/v1/messages/:id/attachment` | Авторизованная выдача. `fileId` выбирает вложение, по умолчанию выдаётся первое. `preview=1` для PNG/JPEG |
 
 Socket.IO использует ту же серверную сессию. Клиент отправляет `message:send` и получает подтверждение после записи. Сервер публикует `message:new`, `message:updated`, `conversation:updated`, `membership:updated`, `read:updated`, `presence:snapshot`, `presence:updated` и `session:ended`. После переподключения клиент сверяет состояние по HTTP.
 

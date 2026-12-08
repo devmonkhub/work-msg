@@ -9,9 +9,9 @@ import type { MessageCursor, MessageDto, MessageKind, MessageReactionDto, Messag
 const messageSelect = `
   SELECT
     m.*,
-    attachment.name AS attachment_name,
-    attachment.size AS attachment_size,
-    attachment.content_type AS attachment_content_type,
+    (SELECT json_group_array(json_object('id', storage_key, 'name', name, 'size', size, 'contentType', content_type))
+     FROM (SELECT storage_key, name, size, content_type FROM message_attachments
+           WHERE message_id = m.id ORDER BY position)) AS attachments_json,
     u.display_name AS sender_display_name,
     u.login AS sender_login,
     u.avatar_color AS sender_avatar_color,
@@ -26,7 +26,6 @@ const messageSelect = `
       WHERE pin.conversation_id = m.conversation_id AND pin.message_id = m.id
     ) AS is_pinned
   FROM messages m
-  LEFT JOIN message_attachments attachment ON attachment.message_id = m.id
   JOIN users u ON u.id = m.sender_id
   LEFT JOIN messages reply ON reply.id = m.reply_to_message_id
   LEFT JOIN users reply_user ON reply_user.id = reply.sender_id
@@ -59,7 +58,7 @@ export class MessageRepository {
       .get(senderId, clientMessageId) as MessageRow | undefined;
     if (existing) {
       if (existing.conversation_id !== conversationId || existing.kind !== kind
-        || Boolean(existing.attachment_name) !== attachmentCommand
+        || (existing.attachments_json !== '[]') !== attachmentCommand
         || (existing.original_command_body_hash ?? hashBody(existing.body)) !== hashBody(body)
         || existing.reply_to_message_id !== (replyToMessageId ?? null)
         || existing.forwarded_from_message_id !== (forwardedFromMessageId ?? null)) {

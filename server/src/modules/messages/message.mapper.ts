@@ -1,4 +1,4 @@
-import type { MessageDto, MessageReactionDto, MessageRow } from './message.types.js';
+import type { MessageAttachmentDto, MessageDto, MessageReactionDto, MessageRow } from './message.types.js';
 
 export function toMessageDto(row: MessageRow, reactions: MessageReactionDto[] = []): MessageDto {
   const {
@@ -37,14 +37,16 @@ export function toMessageDto(row: MessageRow, reactions: MessageReactionDto[] = 
     avatarColor: senderAvatarColor ?? '#607d8b',
     status: senderStatus ?? 'ACTIVE',
   };
+  const attachments = row.deleted_at || !row.attachments_json ? [] : JSON.parse(row.attachments_json) as MessageAttachmentDto[];
+  const attachment = attachments[0];
   return {
     id, conversationId, senderId, senderDisplayName, sender, clientMessageId, sequence,
     body: row.deleted_at ? 'Сообщение удалено' : body,
     replyTo: row.deleted_at ? null : replyTo, forwardedFrom,
     reactions: row.deleted_at ? [] : reactions, isPinned: Boolean(isPinned), createdAt,
     kind: row.kind, editedAt: row.edited_at, deletedAt: row.deleted_at,
-    ...(!row.deleted_at && row.attachment_name && typeof row.attachment_size === 'number' && row.attachment_content_type
-      ? { attachment: { name: row.attachment_name, size: row.attachment_size, contentType: row.attachment_content_type } }
+    ...(attachment
+      ? { attachment, attachments, attachmentHasCaption: Boolean(row.attachment_has_caption) }
       : {}),
   };
 }

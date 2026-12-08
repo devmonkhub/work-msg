@@ -19,7 +19,6 @@ import { ConversationList } from '@components/ConversationList';
 import { ConversationDetailsPanel } from '@components/ConversationDetailsPanel';
 import { ConversationSearch } from '@components/ConversationSearch';
 import { MessageComposer } from '@components/MessageComposer';
-import { AttachmentPicker } from '@components/AttachmentPicker';
 import { MessageList } from '@components/MessageList';
 import { PresenceIndicator } from '@components/PresenceIndicator';
 import { UserAvatar } from '@components/UserAvatar';
@@ -364,17 +363,17 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
                   draftKey={`ems-messenger:draft:${currentUser.id}:${messenger.selectedConversation.id}`}
                   replyTo={replyingTo}
                   onCancelReply={() => setReplyingTo(null)}
+                  conversationId={messenger.selectedConversation.id}
+                  connected={messenger.connection === 'online'}
+                  onAttachmentsSent={(message) => {
+                    messenger.acceptAttachment(message);
+                    setReplyingTo((current) => current === replyingTo ? null : current);
+                  }}
                   onSend={async (body) => {
                     const saved = await messenger.sendMessage(body, replyingTo ?? undefined);
                     if (saved) setReplyingTo((current) => current === replyingTo ? null : current);
                     return saved;
                   }}
-                />
-                <AttachmentPicker
-                  key={messenger.selectedConversation.id}
-                  conversationId={messenger.selectedConversation.id}
-                  connected={messenger.connection === 'online'}
-                  onSent={messenger.acceptAttachment}
                 />
               </Box>
               {messenger.selectedConversation.type === 'GROUP' && detailsOpen && (

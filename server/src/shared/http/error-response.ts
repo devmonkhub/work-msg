@@ -17,7 +17,7 @@ export interface ErrorResponse {
 
 export function toErrorResponse(error: unknown): ErrorResponse {
   if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
-    return { statusCode: 413, body: { error: { code: 'FILE_TOO_LARGE', message: 'Максимальный размер файла — 25 МБ' } } };
+    return { statusCode: 413, body: { error: { code: 'FILE_TOO_LARGE', message: 'Превышен допустимый размер запроса' } } };
   }
   if (error instanceof AppError) {
     return { statusCode: error.statusCode, body: { error: { code: error.code, message: error.message } } };

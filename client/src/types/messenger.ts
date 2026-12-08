@@ -23,8 +23,17 @@ export interface Member {
   lastReadSequence: number;
 }
 
+export interface MessageFile {
+  id?: string;
+  name: string;
+  size: number;
+  contentType: string;
+}
+
 export interface Message {
-  attachment?: { name: string; size: number; contentType: string };
+  attachment?: MessageFile;
+  attachments?: MessageFile[];
+  attachmentHasCaption?: boolean;
   kind?: 'text' | 'call' | 'pin' | 'member-added' | 'member-removed' | 'owner-changed';
   editedAt?: string | null;
   deletedAt?: string | null;

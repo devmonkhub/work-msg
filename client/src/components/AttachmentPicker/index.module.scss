@@ -1,7 +1,26 @@
-.fileName {
-  overflow-wrap: anywhere;
+.files {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  list-style: none;
+  padding: 2px 0;
+  margin: 0;
 }
 
-.progress {
-  align-self: stretch;
+.file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: min(230px, 85%);
+  padding: 6px 8px 6px 10px;
+  border: 1px solid #dfe5ef;
+  border-radius: 10px;
+  background: #f3f6fb;
+}
+
+.fileDetails {
+  flex: 1;
+  min-width: 0;
 }

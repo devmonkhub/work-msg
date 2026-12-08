@@ -10,89 +10,113 @@ import { uuidSchema, idParamsSchema } from '../../shared/validation/common-schem
 import type { MessageRepository } from './message.repository.js';
 import type { MessageService } from './message.service.js';
 import { attachmentContentType } from './attachment-format.js';
+import { attachmentLimit, attachmentName, attachmentRequestLimit, readAttachmentBatch } from './attachment-batch.js';
 
-const limit = 25 * 1024 * 1024;
-const uploadQuery = z.object({
-  name: z.string().trim().min(1).max(180).refine((name) =>
-    !/[\p{Cc}\p{Cs}/\\]/u.test(name), 'Недопустимое имя файла'),
-  clientMessageId: uuidSchema,
-});
+const uploadQuery = z.object({ name: attachmentName, clientMessageId: uuidSchema });
 
 export async function registerAttachmentRoutes(
   app: FastifyInstance,
   database: SqliteDatabase,
   directory: string,
   repository: MessageRepository,
-  messages: MessageService
+  messages: MessageService,
+  messageMaxLength: number
 ) {
-  await app.register((routes, _options, done) => {
-    routes.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: limit }, (_request, body, next) => {
-      next(null, body);
-    });
-
-    routes.post('/api/v1/conversations/:id/attachments', { bodyLimit: limit }, async (request, reply) => {
-      const { id } = idParamsSchema.parse(request.params);
-      const { name, clientMessageId } = uploadQuery.parse(request.query);
-      if (!Buffer.isBuffer(request.body) || !request.body.length) throw errors.validation('Файл пуст');
-      const data = request.body;
-      const type = attachmentContentType(name, data);
-      const digest = createHash('sha256').update(data).digest('hex');
-      const userId = request.currentUserId;
-      repository.list(id, userId, { limit: 1 });
-      const storageKey = randomUUID();
-      const path = join(directory, storageKey);
+  const persist = async (
+    conversationId: string,
+    userId: string,
+    command: ReturnType<typeof readAttachmentBatch>
+  ) => {
+    const { files, caption, clientMessageId, replyToMessageId } = command;
+    if (caption.length > messageMaxLength) throw errors.validation(`Подпись не должна превышать ${messageMaxLength} символов`);
+    repository.list(conversationId, userId, { limit: 1 });
+    const parts = files.map(({ name, data }) => ({
+      name, data, type: attachmentContentType(name, data),
+      digest: createHash('sha256').update(data).digest('hex'),
+      key: randomUUID(),
+    }));
+    const createdPaths: string[] = [];
+    let committed = false;
+    try {
       await mkdir(directory, { recursive: true });
-      const file = await open(path, 'wx', 0o600);
-      let result: ReturnType<MessageRepository['append']>;
-      try {
+      for (const part of parts) {
+        const path = join(directory, part.key);
+        const file = await open(path, 'wx', 0o600);
+        createdPaths.push(path);
         try {
-          await file.writeFile(data);
+          await file.writeFile(part.data);
           await file.sync();
         } finally {
           await file.close();
         }
-        result = database.transaction(() => {
-          const saved = repository.append(userId, id, clientMessageId, name, undefined, undefined, 'text', true);
-          if (saved.deduplicated) {
-            const existing = database.prepare('SELECT digest FROM message_attachments WHERE message_id = ?')
-              .get(saved.message.id) as { digest: string } | undefined;
-            if (existing?.digest !== digest) throw errors.conflict('Этот идентификатор уже использован для другой команды');
-            return saved;
-          }
-          database.prepare(`
-            INSERT INTO message_attachments (message_id, storage_key, name, size, content_type, digest)
-            VALUES (?, ?, ?, ?, ?, ?)
-          `).run(saved.message.id, storageKey, name, data.length, type, digest);
-          const message = repository.findVisibleById(saved.message.id, userId);
-          if (!message) throw errors.notFound('Сообщение не найдено');
-          return { ...saved, message };
-        })();
-      } catch (error) {
-        await unlink(path).catch(() => undefined);
-        throw error;
       }
-      if (result.deduplicated) await unlink(path).catch(() => undefined);
+      const result = database.transaction(() => {
+        const body = caption || parts[0]!.name;
+        const saved = repository.append(userId, conversationId, clientMessageId, body, replyToMessageId, undefined, 'text', true);
+        if (saved.deduplicated) {
+          const existing = database.prepare('SELECT name, digest FROM message_attachments WHERE message_id = ? ORDER BY position')
+            .all(saved.message.id) as { name: string; digest: string }[];
+          const stored = database.prepare('SELECT attachment_has_caption FROM messages WHERE id = ?')
+            .get(saved.message.id) as { attachment_has_caption: number };
+          if (Boolean(stored.attachment_has_caption) !== Boolean(caption) || existing.length !== parts.length
+            || parts.some(({ name, digest }, index) => existing[index]?.name !== name || existing[index]?.digest !== digest)) {
+            throw errors.conflict('Этот идентификатор уже использован для другой команды');
+          }
+          return saved;
+        }
+        const insert = database.prepare(`
+          INSERT INTO message_attachments (message_id, storage_key, name, size, content_type, digest, position)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `);
+        parts.forEach(({ key, name, data, type, digest }, position) =>
+          insert.run(saved.message.id, key, name, data.length, type, digest, position));
+        if (caption) database.prepare('UPDATE messages SET attachment_has_caption = 1 WHERE id = ?').run(saved.message.id);
+        const message = repository.findVisibleById(saved.message.id, userId);
+        if (!message) throw errors.notFound('Сообщение не найдено');
+        return { ...saved, message };
+      })();
+      committed = !result.deduplicated;
       messages.publishPersisted(result);
+      return result;
+    } finally {
+      if (!committed) await Promise.all(createdPaths.map((path) => unlink(path).catch(() => undefined)));
+    }
+  };
+
+  await app.register((routes, _options, done) => {
+    routes.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: attachmentRequestLimit },
+      (_request, body, next) => next(null, body));
+
+    routes.post('/api/v1/conversations/:id/attachments', { bodyLimit: attachmentLimit }, async (request, reply) => {
+      const { id } = idParamsSchema.parse(request.params);
+      const { name, clientMessageId } = uploadQuery.parse(request.query);
+      if (!Buffer.isBuffer(request.body) || !request.body.length) throw errors.validation('Файл пуст');
+      const result = await persist(id, request.currentUserId, { clientMessageId, caption: '', files: [{ name, data: request.body }] });
+      return reply.code(result.deduplicated ? 200 : 201).send({ message: result.message });
+    });
+
+    routes.post('/api/v1/conversations/:id/attachment-batch', { bodyLimit: attachmentRequestLimit }, async (request, reply) => {
+      const { id } = idParamsSchema.parse(request.params);
+      if (!Buffer.isBuffer(request.body)) throw errors.validation('Файлы не получены');
+      const result = await persist(id, request.currentUserId, readAttachmentBatch(request.body));
       return reply.code(result.deduplicated ? 200 : 201).send({ message: result.message });
     });
 
     routes.get('/api/v1/messages/:id/attachment', async (request, reply) => {
       const { id } = idParamsSchema.parse(request.params);
+      const { preview, fileId } = z.object({ preview: z.literal('1').optional(), fileId: uuidSchema.optional() }).parse(request.query);
       const message = repository.findVisibleById(id, request.currentUserId);
-      if (!message?.attachment) throw errors.notFound('Вложение не найдено');
-      const file = database.prepare('SELECT storage_key FROM message_attachments WHERE message_id = ?')
-        .get(id) as { storage_key: string } | undefined;
+      const file = fileId ? message?.attachments?.find(({ id }) => id === fileId) : message?.attachments?.[0];
       if (!file) throw errors.notFound('Вложение не найдено');
-      const image = message.attachment.contentType.startsWith('image/');
-      const preview = z.object({ preview: z.literal('1').optional() }).parse(request.query).preview;
-      const filename = encodeURIComponent(message.attachment.name).replace(/['()*]/g, (char) =>
+      const image = file.contentType.startsWith('image/');
+      const filename = encodeURIComponent(file.name).replace(/['()*]/g, (char) =>
         `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
       return reply
         .header('Cache-Control', 'private, no-store')
         .header('X-Content-Type-Options', 'nosniff')
         .header('Content-Disposition', `${image && preview ? 'inline' : 'attachment'}; filename*=UTF-8''${filename}`)
-        .type(message.attachment.contentType)
-        .send(createReadStream(join(directory, file.storage_key)));
+        .type(file.contentType)
+        .send(createReadStream(join(directory, file.id)));
     });
     done();
   });

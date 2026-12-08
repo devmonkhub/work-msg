@@ -232,7 +232,10 @@ export function MessageItem({
               <Typography component="span">{value.body}</Typography>
             </button>
           ) : (
-            savedMessage?.attachment ? <MessageAttachment message={savedMessage} /> : <MessageBody body={value.body} />
+            <>
+              {(!savedMessage?.attachment || savedMessage.attachmentHasCaption) && <MessageBody body={value.body} />}
+              {savedMessage?.attachment && <MessageAttachment message={savedMessage} />}
+            </>
           )}
           {!groupLayout && children}
           {savedMessage?.editedAt && !savedMessage.deletedAt && (

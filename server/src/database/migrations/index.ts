@@ -6,6 +6,7 @@ import { redactPinNotificationsMigration } from './005-redact-pin-notifications.
 import { messageLifecycleMigration } from './006-message-lifecycle.js';
 import { attachmentsMigration } from './007-attachments.js';
 import { sessionsMigration } from './008-sessions.js';
+import { attachmentBatchesMigration } from './009-attachment-batches.js';
 import type { Migration } from './migration.types.js';
 
 export const migrations: readonly Migration[] = [
@@ -17,4 +18,5 @@ export const migrations: readonly Migration[] = [
   messageLifecycleMigration,
   attachmentsMigration,
   sessionsMigration,
+  attachmentBatchesMigration,
 ];

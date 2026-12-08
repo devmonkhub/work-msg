@@ -23,6 +23,8 @@ export interface ForwardPreviewDto {
 
 export interface MessageDto {
   attachment?: { name: string; size: number; contentType: string };
+  attachments?: MessageAttachmentDto[];
+  attachmentHasCaption?: boolean;
   kind: MessageKind;
   editedAt: string | null;
   deletedAt: string | null;
@@ -41,10 +43,16 @@ export interface MessageDto {
   createdAt: string;
 }
 
+export interface MessageAttachmentDto {
+  id: string;
+  name: string;
+  size: number;
+  contentType: string;
+}
+
 export interface MessageRow {
-  attachment_name?: string;
-  attachment_size?: number;
-  attachment_content_type?: string;
+  attachments_json: string;
+  attachment_has_caption: number;
   kind: MessageKind;
   edited_at: string | null;
   deleted_at: string | null;

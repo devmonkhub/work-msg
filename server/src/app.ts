@@ -92,7 +92,7 @@ export async function buildApp(config: AppConfig): Promise<BuiltApp> {
   registerUserRoutes(app, userService);
   registerConversationRoutes(app, conversationService);
   registerMessageRoutes(app, messageService);
-  await registerAttachmentRoutes(app, database, config.attachmentDirectory, messageRepository, messageService);
+  await registerAttachmentRoutes(app, database, config.attachmentDirectory, messageRepository, messageService, config.messageMaxLength);
   registerSocketHandlers(app, io, userRepository, conversationRepository, messageService, groupCalls, sessions);
 
   app.addHook('preClose', async () => {
