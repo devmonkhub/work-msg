@@ -28,6 +28,9 @@ export class GroupCallRegistry {
     if (ownerSocketId && ownerSocketId !== socketId) {
       throw errors.conflict('Групповой звонок уже открыт в другой вкладке');
     }
+    if (!ownerSocketId && call.participantIds.size >= 8) {
+      throw errors.conflict('В групповом звонке уже восемь участников');
+    }
 
     const existingParticipantIds = [...call.participantIds].filter((id) => id !== userId);
     call.participantIds.add(userId);

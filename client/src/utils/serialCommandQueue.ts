@@ -2,6 +2,10 @@ export class SerialCommandQueue<TCommand extends { clientMessageId: string }, TR
   private tail: Promise<void> = Promise.resolve();
   private readonly active = new Map<string, Promise<TResult>>();
 
+  has(clientMessageId: string): boolean {
+    return this.active.has(clientMessageId);
+  }
+
   enqueue(command: TCommand, execute: (command: TCommand) => Promise<TResult>): Promise<TResult> {
     const existing = this.active.get(command.clientMessageId);
     if (existing) return existing;

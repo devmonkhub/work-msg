@@ -1,6 +1,6 @@
 import type { Conversation, Message, User } from '@/types/messenger';
 import { API_URL } from '@config/index';
-import { createApi, fetchBaseQuery } from '@reduxjs/toolkit/query/react';
+import { createApi, fetchBaseQuery, type FetchArgs } from '@reduxjs/toolkit/query/react';
 
 interface ConversationsResponse { conversations: Conversation[] }
 interface ConversationResponse { conversation: Conversation }
@@ -8,11 +8,22 @@ interface MessagesResponse { messages: Message[] }
 interface UsersResponse { users: User[] }
 interface UserResponse { user: User }
 
+const request = fetchBaseQuery({ baseUrl: API_URL, credentials: 'include' });
+
 export const messengerApi = createApi({
   reducerPath: 'messengerApi',
-  baseQuery: fetchBaseQuery({ baseUrl: API_URL, credentials: 'include' }),
-  tagTypes: ['Conversation', 'ConversationList', 'Message', 'User'],
+  baseQuery: async (args: string | FetchArgs, api, options) => {
+    const response = await request(args, api, options);
+    if (response.error?.status === 401 && api.endpoint !== 'getMe') {
+      window.dispatchEvent(new Event('messenger:session-ended'));
+    }
+    return response;
+  },
+  tagTypes: ['Conversation', 'ConversationList', 'Message', 'PinnedMessages', 'User'],
   endpoints: (builder) => ({
+    getAuthMode: builder.query<{ mode: 'keycloak' | 'demo' | 'disabled' }, void>({
+      query: () => '/api/v1/auth/mode',
+    }),
     getDevUsers: builder.query<User[], void>({
       query: () => '/api/v1/dev/users',
       transformResponse: ({ users }: UsersResponse) => users,
@@ -83,6 +94,14 @@ export const messengerApi = createApi({
         { type: 'ConversationList', id: 'LIST' },
       ],
     }),
+    transferOwnership: builder.mutation<Conversation, { id: string; userId: string }>({
+      query: ({ id, userId }) => ({ url: `/api/v1/conversations/${id}/owner`, method: 'PATCH', body: { userId } }),
+      transformResponse: ({ conversation }: ConversationResponse) => conversation,
+      invalidatesTags: (_result, _error, { id }) => [
+        { type: 'Conversation', id },
+        { type: 'ConversationList', id: 'LIST' },
+      ],
+    }),
     leaveConversation: builder.mutation<void, string>({
       query: (id) => ({ url: `/api/v1/conversations/${id}/leave`, method: 'POST' }),
       invalidatesTags: [{ type: 'ConversationList', id: 'LIST' }],
@@ -95,17 +114,17 @@ export const messengerApi = createApi({
       transformResponse: ({ messages }: MessagesResponse) => messages,
       providesTags: (_result, _error, { id }) => [{ type: 'Message', id }],
     }),
-    searchMessages: builder.query<Message[], { id: string; query: string; limit?: number }>({
-      query: ({ id, query, limit = 50 }) => ({
+    searchMessages: builder.query<Message[], { id: string; query: string; limit?: number; before?: number }>({
+      query: ({ id, query, before, limit = 50 }) => ({
         url: `/api/v1/conversations/${id}/messages/search`,
-        params: { query, limit },
+        params: { query, limit, beforeSequence: before },
       }),
       transformResponse: ({ messages }: MessagesResponse) => messages,
     }),
     getPinnedMessages: builder.query<Message[], string>({
       query: (id) => `/api/v1/conversations/${id}/messages/pinned`,
       transformResponse: ({ messages }: MessagesResponse) => messages,
-      providesTags: (_result, _error, id) => [{ type: 'Message', id }],
+      providesTags: (_result, _error, id) => [{ type: 'Message', id }, { type: 'PinnedMessages', id }],
     }),
     sendMessage: builder.mutation<
       { ok: true; message: Message; deduplicated: boolean },
@@ -116,6 +135,16 @@ export const messengerApi = createApi({
         method: 'POST',
         body: { clientMessageId, body, replyToMessageId, forwardedFromMessageId },
       }),
+      invalidatesTags: (_result, _error, { conversationId }) => [
+        { type: 'Message', id: conversationId },
+        { type: 'ConversationList', id: 'LIST' },
+      ],
+    }),
+    changeOwnMessage: builder.mutation<Message, { messageId: string; conversationId: string; body: string | null }>({
+      query: ({ messageId, body }) => body === null
+        ? { url: `/api/v1/messages/${messageId}`, method: 'DELETE' }
+        : { url: `/api/v1/messages/${messageId}`, method: 'PATCH', body: { body } },
+      transformResponse: ({ message }: { message: Message }) => message,
       invalidatesTags: (_result, _error, { conversationId }) => [
         { type: 'Message', id: conversationId },
         { type: 'ConversationList', id: 'LIST' },
@@ -150,6 +179,7 @@ export const messengerApi = createApi({
 });
 
 export const {
+  useGetAuthModeQuery,
   useGetDevUsersQuery,
   useLazyGetMeQuery,
   useCreateDevSessionMutation,
@@ -165,9 +195,11 @@ export const {
   useUpdateGroupMutation,
   useAddMemberMutation,
   useRemoveMemberMutation,
+  useTransferOwnershipMutation,
   useLeaveConversationMutation,
   useMarkReadMutation,
   useToggleReactionMutation,
+  useChangeOwnMessageMutation,
   useTogglePinMutation,
   useSendMessageMutation,
 } = messengerApi;

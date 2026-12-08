@@ -25,8 +25,10 @@ export function toMessageDto(row: MessageRow, reactions: MessageReactionDto[] = 
   const replyTo = replyToMessageId && typeof replySequence === 'number' && typeof replySenderDisplayName === 'string' && typeof replyBody === 'string'
     ? { id: replyToMessageId, sequence: replySequence, senderDisplayName: replySenderDisplayName, body: replyBody }
     : null;
-  const forwardedFrom = forwardedFromMessageId && typeof forwardedSenderDisplayName === 'string' && typeof forwardedBody === 'string'
-    ? { id: forwardedFromMessageId, senderDisplayName: forwardedSenderDisplayName, body: forwardedBody }
+  const forwardAuthor = row.forward_author_snapshot ?? forwardedSenderDisplayName;
+  const forwardText = row.forward_body_snapshot ?? forwardedBody;
+  const forwardedFrom = !row.deleted_at && forwardedFromMessageId && typeof forwardAuthor === 'string' && typeof forwardText === 'string'
+    ? { id: forwardedFromMessageId, senderDisplayName: forwardAuthor, body: forwardText }
     : null;
   const sender = {
     id: senderId,
@@ -35,5 +37,14 @@ export function toMessageDto(row: MessageRow, reactions: MessageReactionDto[] = 
     avatarColor: senderAvatarColor ?? '#607d8b',
     status: senderStatus ?? 'ACTIVE',
   };
-  return { id, conversationId, senderId, senderDisplayName, sender, clientMessageId, sequence, body, replyTo, forwardedFrom, reactions, isPinned: Boolean(isPinned), createdAt };
+  return {
+    id, conversationId, senderId, senderDisplayName, sender, clientMessageId, sequence,
+    body: row.deleted_at ? 'Сообщение удалено' : body,
+    replyTo: row.deleted_at ? null : replyTo, forwardedFrom,
+    reactions: row.deleted_at ? [] : reactions, isPinned: Boolean(isPinned), createdAt,
+    kind: row.kind, editedAt: row.edited_at, deletedAt: row.deleted_at,
+    ...(!row.deleted_at && row.attachment_name && typeof row.attachment_size === 'number' && row.attachment_content_type
+      ? { attachment: { name: row.attachment_name, size: row.attachment_size, contentType: row.attachment_content_type } }
+      : {}),
+  };
 }

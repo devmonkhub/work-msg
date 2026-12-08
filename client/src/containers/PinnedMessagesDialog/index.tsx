@@ -57,6 +57,7 @@ export function PinnedMessagesDialog({ conversationId, anchorEl, open, onClose, 
                 >
                   <Typography className={styles.sender!}>{message.senderDisplayName}</Typography>
                   <Typography variant="caption" className={styles.date!}>{formatDate(message.createdAt)}</Typography>
+                  {message.editedAt && <Typography variant="caption" color="text.secondary">Изменено</Typography>}
                 </button>
                 <Tooltip title="Открепить">
                   <IconButton size="small" onClick={() => onTogglePin(message.id)} aria-label="Открепить сообщение">

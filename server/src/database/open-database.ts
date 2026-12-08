@@ -9,6 +9,8 @@ export function openDatabase(path: string): SqliteDatabase {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
 
   const database = new Database(path);
+  database.function('fold_search_text', { deterministic: true }, (value: string) =>
+    value.normalize('NFC').toLocaleLowerCase('ru'));
   database.pragma('foreign_keys = ON');
   database.pragma('busy_timeout = 5000');
   if (path !== ':memory:') database.pragma('journal_mode = WAL');

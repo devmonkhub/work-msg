@@ -21,7 +21,6 @@ import type {
   MessageAck,
   OutboxCommand,
   PendingMessage,
-  ReadAck,
   User,
 } from '@/types/messenger';
 import { apiErrorMessage } from '@utils/apiError';
@@ -41,6 +40,7 @@ export function useMessenger(currentUser: User) {
   const [togglePinRequest] = useTogglePinMutation();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [searchRevision, setSearchRevision] = useState(0);
   const [pending, setPending] = useState<PendingMessage[]>([]);
   const [connection, setConnection] = useState<ConnectionState>('connecting');
   const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(() => new Set());
@@ -62,6 +62,9 @@ export function useMessenger(currentUser: User) {
   const sessionEpochRef = useRef(0);
   const transportEpochRef = useRef(0);
   const sessionUserIdRef = useRef(currentUser.id);
+  const discardingRef = useRef(new Set<string>());
+  const readRequestsRef = useRef(new Map<string, number>());
+  const confirmedReadsRef = useRef(new Map<string, number>());
 
   const selectedConversation = useMemo(
     () => conversations.find(({ id }) => id === selectedId) ?? null,
@@ -87,6 +90,18 @@ export function useMessenger(currentUser: User) {
     setMessages([]);
   }, []);
 
+  const applyMessageUpdate = useCallback((message: Message) => {
+    if (message.conversationId !== selectedIdRef.current) return;
+    if (message.editedAt || message.deletedAt) setSearchRevision((revision) => revision + 1);
+    updateMessages((current) => current.map((item) => {
+      if (item.id === message.id) return message;
+      if (item.replyTo?.id === message.id) {
+        return { ...item, replyTo: { ...item.replyTo, body: message.body } };
+      }
+      return item;
+    }));
+  }, [updateMessages]);
+
   const updateConversationSummary = useCallback((message: Message) => {
     dispatch(messengerApi.util.updateQueryData('getConversations', undefined, (draft) => {
       const conversation = draft.find(({ id }) => id === message.conversationId);
@@ -98,7 +113,6 @@ export function useMessenger(currentUser: User) {
       if (
         isNewSequence
         && message.senderId !== currentUser.id
-        && selectedIdRef.current !== message.conversationId
       ) {
         conversation.unreadCount += 1;
       }
@@ -124,9 +138,15 @@ export function useMessenger(currentUser: User) {
       }
     }
     updateConversationSummary(message);
-    setPending((current) => current.filter(({ clientMessageId }) => clientMessageId !== message.clientMessageId));
-    await removeOutboxCommand(message.clientMessageId);
-  }, [updateConversationSummary, updateHasNewer, updateMessages]);
+    if (message.senderId === currentUser.id) {
+      setPending((current) => current.filter(({ clientMessageId }) => clientMessageId !== message.clientMessageId));
+      await removeOutboxCommand(message.clientMessageId);
+    }
+  }, [currentUser.id, updateConversationSummary, updateHasNewer, updateMessages]);
+
+  const acceptAttachment = useCallback((message: Message) => {
+    void completeMessage(message).catch(() => setError('Не удалось обновить локальную очередь'));
+  }, [completeMessage]);
 
   const sendCommand = useCallback((command: OutboxCommand): Promise<SendOutcome> => new Promise((resolve) => {
     const epoch = sessionEpochRef.current;
@@ -136,7 +156,7 @@ export function useMessenger(currentUser: User) {
     }
     const socket = socketRef.current;
     if (!socket?.connected) {
-      setPending((current) => current.map((item) => item.clientMessageId === command.clientMessageId ? { ...item, status: 'failed' } : item));
+      setPending((current) => current.map((item) => item.clientMessageId === command.clientMessageId ? { ...item, status: 'queued' } : item));
       resolve('retryable');
       return;
     }
@@ -157,7 +177,7 @@ export function useMessenger(currentUser: User) {
           return;
         }
         if (timeoutError || !result?.ok) {
-          setPending((current) => current.map((item) => item.clientMessageId === command.clientMessageId ? { ...item, status: 'failed' } : item));
+          setPending((current) => current.map((item) => item.clientMessageId === command.clientMessageId ? { ...item, status: socket.connected ? 'failed' : 'queued' } : item));
           if (result && !result.ok) {
             setError(result.error.message);
             if (!result.error.retryable) {
@@ -170,7 +190,13 @@ export function useMessenger(currentUser: User) {
           resolve('retryable');
           return;
         }
-        void completeMessage(result.message)
+        // A replay can return an old row outside the currently loaded window.
+        const shouldApply = !result.deduplicated || messagesRef.current.some(({ id }) => id === result.message.id);
+        const completion = shouldApply ? completeMessage(result.message) : (async () => {
+          setPending((current) => current.filter(({ clientMessageId }) => clientMessageId !== command.clientMessageId));
+          await removeOutboxCommand(command.clientMessageId);
+        })();
+        void completion
           .catch(() => setError('Сообщение сохранено, но локальный outbox не очистился'))
           .finally(() => resolve('sent'));
       }
@@ -191,6 +217,7 @@ export function useMessenger(currentUser: User) {
   }, [sendCommand]);
 
   const enqueueCommand = useCallback((command: OutboxCommand): Promise<SendOutcome> => {
+    if (discardingRef.current.has(command.clientMessageId)) return Promise.resolve('cancelled');
     const epoch = sessionEpochRef.current;
     return commandQueueRef.current.enqueue(command, (queued) => epoch === sessionEpochRef.current
       ? runCommandWithRetries(queued) : Promise.resolve('cancelled'));
@@ -206,30 +233,25 @@ export function useMessenger(currentUser: User) {
     }
   }, [currentUser.id, enqueueCommand]);
 
-  const markConversationRead = useCallback((conversationId: string, sequence: number) => {
-    if (document.visibilityState !== 'visible') return;
-
-    const socket = socketRef.current;
-    if (socket?.connected) {
-      socket.emit(
-        'read:update',
-        { conversationId, sequence },
-        (result: ReadAck) => {
-          if (!result.ok) {
-            setError(result.error.message);
-            return;
-          }
-          void refetchConversations();
-        }
-      );
-      return;
-    }
-
+  const markVisibleRead = useCallback((sequence: number) => {
+    const conversationId = selectedIdRef.current;
+    if (!conversationId || document.visibilityState !== 'visible' || !socketRef.current?.connected) return;
+    if (sequence <= (confirmedReadsRef.current.get(conversationId) ?? 0)
+      || readRequestsRef.current.has(conversationId)) return;
+    const epoch = sessionEpochRef.current;
+    readRequestsRef.current.set(conversationId, sequence);
     void markRead({ conversationId, sequence })
       .unwrap()
-      .then(() => refetchConversations())
-      .catch((requestError: unknown) => setError(apiErrorMessage(requestError)));
-  }, [markRead, refetchConversations]);
+      .then(({ lastReadSequence }) => {
+        if (epoch === sessionEpochRef.current) confirmedReadsRef.current.set(conversationId, lastReadSequence);
+      })
+      .catch((requestError: unknown) => {
+        if (epoch === sessionEpochRef.current && conversationId === selectedIdRef.current) setError(apiErrorMessage(requestError));
+      })
+      .finally(() => {
+        if (epoch === sessionEpochRef.current) readRequestsRef.current.delete(conversationId);
+      });
+  }, [markRead]);
 
   const recoverSelected = useCallback(async (isActive: () => boolean): Promise<boolean> => {
     const conversationId = selectedIdRef.current;
@@ -256,9 +278,29 @@ export function useMessenger(currentUser: User) {
         },
       });
       if (!result.completed) return false;
-      if (result.recoveredThrough > 0 && selectedIdRef.current === conversationId) {
-        markConversationRead(conversationId, result.recoveredThrough);
+      const currentSelection = () => isActive() && selectedIdRef.current === conversationId
+        && selectionGenerationRef.current === generation;
+      const first = messagesRef.current[0]?.sequence;
+      const last = messagesRef.current.at(-1)?.sequence;
+      if (first !== undefined && last !== undefined) {
+        const fresh = new Map<string, Message>();
+        const baseline = new Map(messagesRef.current.map((message) => [message.id, message]));
+        let after = first - 1;
+        while (after < last) {
+          const page = await getMessages({ id: conversationId, after, limit: 100 }).unwrap();
+          if (!currentSelection()) return false;
+          for (const message of page) fresh.set(message.id, message);
+          const end = page.at(-1)?.sequence;
+          if (end === undefined || end <= after || page.length < 100) break;
+          after = end;
+        }
+        updateMessages((current) => current.map((message) =>
+          baseline.get(message.id) === message ? fresh.get(message.id) ?? message : message));
       }
+      if (!currentSelection()) return false;
+      setSearchRevision((revision) => revision + 1);
+      dispatch(messengerApi.util.invalidateTags([{ type: 'PinnedMessages', id: conversationId }]));
+      void refetchConversations();
       return true;
     } catch (requestError) {
       if (isActive() && selectedIdRef.current === conversationId && selectionGenerationRef.current === generation) {
@@ -266,7 +308,7 @@ export function useMessenger(currentUser: User) {
       }
       return false;
     }
-  }, [getMessages, markConversationRead, updateMessages]);
+  }, [dispatch, getMessages, refetchConversations, updateMessages]);
 
   const synchronizeSelected = useCallback((): Promise<boolean> => {
     if (synchronizationRunRef.current) return synchronizationRunRef.current;
@@ -321,7 +363,7 @@ export function useMessenger(currentUser: User) {
           replyTo: command.replyTo ?? null,
           forwardedFrom: command.forwardedFrom ?? null,
           createdAt: command.createdAt,
-          status: 'failed',
+          status: command.blocked ? 'failed' : 'queued',
         })));
       })
       .catch(() => setError('Не удалось прочитать очередь неотправленных сообщений'));
@@ -331,6 +373,8 @@ export function useMessenger(currentUser: User) {
   useEffect(() => {
     sessionEpochRef.current += 1;
     sessionUserIdRef.current = currentUser.id;
+    readRequestsRef.current.clear();
+    confirmedReadsRef.current.clear();
     const socket = createMessengerSocket();
     socketRef.current = socket;
     setRealtimeSocket(socket);
@@ -346,7 +390,11 @@ export function useMessenger(currentUser: User) {
       setConnection('offline');
       setOnlineUserIds(new Set());
     });
-    socket.on('connect_error', () => {
+    socket.on('session:ended', () => window.dispatchEvent(new Event('messenger:session-ended')));
+    socket.on('connect_error', (error) => {
+      if (error.message === 'UNAUTHENTICATED') {
+        window.dispatchEvent(new Event('messenger:session-ended'));
+      }
       setConnection('offline');
       setOnlineUserIds(new Set());
     });
@@ -362,20 +410,12 @@ export function useMessenger(currentUser: User) {
       });
     });
     socket.on('message:new', (message: Message) => {
-      void completeMessage(message);
-      if (message.conversationId === selectedIdRef.current) {
-        if (message.senderId !== currentUser.id) {
-          markConversationRead(message.conversationId, message.sequence);
-        }
-      }
+      void completeMessage(message).catch(() => setError('Не удалось очистить локальную очередь сообщений'));
     });
     socket.on('message:updated', (message: Message) => {
-      if (message.conversationId === selectedIdRef.current) {
-        updateMessages((current) => message.conversationId === selectedIdRef.current
-          ? current.map((item) => item.id === message.id ? message : item)
-          : current);
-      }
+      applyMessageUpdate(message);
       dispatch(messengerApi.util.invalidateTags([{ type: 'Message', id: message.conversationId }]));
+      if (message.editedAt || message.deletedAt) void refetchConversations();
     });
     socket.on('conversation:updated', () => { void refetchConversations(); });
     socket.on('membership:updated', ({ conversationId, active: membershipActive }: { conversationId: string; active: boolean }) => {
@@ -406,21 +446,7 @@ export function useMessenger(currentUser: User) {
       socketRef.current = null;
       setRealtimeSocket(null);
     };
-  }, [clearSelectedMessages, completeMessage, currentUser.id, dispatch, markConversationRead, refetchConversations, retrySynchronization, updateHasNewer, updateMessages]);
-
-  useEffect(() => {
-    const readVisibleConversation = () => {
-      if (document.visibilityState !== 'visible') return;
-      const conversationId = selectedIdRef.current;
-      const sequence = messagesRef.current.at(-1)?.sequence;
-      if (conversationId && sequence !== undefined) {
-        markConversationRead(conversationId, sequence);
-      }
-    };
-
-    document.addEventListener('visibilitychange', readVisibleConversation);
-    return () => document.removeEventListener('visibilitychange', readVisibleConversation);
-  }, [markConversationRead]);
+  }, [applyMessageUpdate, clearSelectedMessages, completeMessage, currentUser.id, dispatch, refetchConversations, retrySynchronization, updateHasNewer]);
 
   const selectConversation = useCallback(async (conversation: Conversation) => {
     synchronizationRunRef.current = null;
@@ -438,14 +464,16 @@ export function useMessenger(currentUser: User) {
     try {
       const loaded = await getMessages({ id: conversation.id, limit: 50 }).unwrap();
       if (selectedIdRef.current !== conversation.id || selectionGenerationRef.current !== generation) return;
-      messagesRef.current = loaded;
-      setMessages(loaded);
-      recoveredThroughRef.current.set(conversation.id, loaded.at(-1)?.sequence ?? 0);
-      setHasOlder(loaded.length === 50);
+      const merged = limitMessageWindow(mergeMessages(loaded, messagesRef.current), 'newest');
+      updateMessages(() => merged.messages);
+      let recoveredThrough = loaded.at(-1)?.sequence ?? 0;
+      for (const { sequence } of merged.messages) {
+        if (sequence === recoveredThrough + 1) recoveredThrough = sequence;
+      }
+      recoveredThroughRef.current.set(conversation.id, recoveredThrough);
+      setHasOlder(loaded.length === 50 || merged.trimmed);
       updateHasNewer(false);
       if (socketRef.current?.connected) setConnection('online');
-      const latestSequence = loaded.at(-1)?.sequence;
-      if (latestSequence !== undefined) markConversationRead(conversation.id, latestSequence);
     } catch (requestError) {
       if (selectedIdRef.current === conversation.id && selectionGenerationRef.current === generation) {
         setError(apiErrorMessage(requestError));
@@ -455,7 +483,7 @@ export function useMessenger(currentUser: User) {
         setHistoryLoading(false);
       }
     }
-  }, [clearSelectedMessages, getMessages, markConversationRead, updateHasNewer]);
+  }, [clearSelectedMessages, getMessages, updateHasNewer, updateMessages]);
 
   const loadOlder = useCallback(async () => {
     const conversationId = selectedIdRef.current;
@@ -503,8 +531,6 @@ export function useMessenger(currentUser: User) {
         return window.messages;
       });
       updateHasNewer(newer.length === 50);
-      const latestSequence = newer.at(-1)?.sequence;
-      if (latestSequence !== undefined) markConversationRead(conversationId, latestSequence);
     } catch (requestError) {
       if (selectedIdRef.current === conversationId && selectionGenerationRef.current === generation) {
         setError(apiErrorMessage(requestError));
@@ -514,7 +540,7 @@ export function useMessenger(currentUser: User) {
         setNewerLoading(false);
       }
     }
-  }, [getMessages, markConversationRead, updateHasNewer, updateMessages]);
+  }, [getMessages, updateHasNewer, updateMessages]);
 
   const ensureMessage = useCallback(async (messageId: string, sequence: number) => {
     const conversationId = selectedIdRef.current;
@@ -542,12 +568,14 @@ export function useMessenger(currentUser: User) {
     }
   }, [getMessages, updateHasNewer, updateMessages]);
 
-  const searchConversationMessages = useCallback(async (query: string) => {
+  const searchConversationMessages = useCallback(async (query: string, before?: number) => {
     const conversationId = selectedIdRef.current;
     const generation = selectionGenerationRef.current;
     if (!conversationId || !query.trim()) return [];
     try {
-      const results = await searchMessagesRequest({ id: conversationId, query: query.trim(), limit: 50 }).unwrap();
+      const results = await searchMessagesRequest({
+        id: conversationId, query: query.trim(), limit: 51, ...(before === undefined ? {} : { before }),
+      }).unwrap();
       return selectedIdRef.current === conversationId && selectionGenerationRef.current === generation ? results : [];
     } catch (requestError) {
       if (selectedIdRef.current === conversationId && selectionGenerationRef.current === generation) {
@@ -558,7 +586,8 @@ export function useMessenger(currentUser: User) {
   }, [searchMessagesRequest]);
 
   const sendMessage = useCallback(async (body: string, replyTo?: Message) => {
-    if (!selectedId) return;
+    if (!selectedId) return false;
+    const epoch = sessionEpochRef.current;
     const command: OutboxCommand = {
       userId: currentUser.id,
       clientMessageId: crypto.randomUUID(),
@@ -572,17 +601,20 @@ export function useMessenger(currentUser: User) {
     };
     try {
       await saveOutboxCommand(command);
+      if (epoch !== sessionEpochRef.current) return true;
       setPending((current) => [...current, {
         ...command,
         senderId: currentUser.id,
         senderDisplayName: currentUser.displayName,
         replyTo: command.replyTo ?? null,
         forwardedFrom: null,
-        status: 'sending',
+        status: 'queued',
       }]);
-      void enqueueCommand(command);
+      if (socketRef.current?.connected) void enqueueCommand(command);
+      return true;
     } catch {
       setError('Не удалось сохранить сообщение в локальную очередь');
+      return false;
     }
   }, [currentUser, enqueueCommand, selectedId]);
 
@@ -600,6 +632,7 @@ export function useMessenger(currentUser: User) {
   }, [toggleReactionRequest, updateMessages]);
 
   const forwardMessage = useCallback(async (conversationId: string, source: Message) => {
+    const epoch = sessionEpochRef.current;
     const command: OutboxCommand = {
       userId: currentUser.id,
       clientMessageId: crypto.randomUUID(),
@@ -614,15 +647,16 @@ export function useMessenger(currentUser: User) {
       createdAt: new Date().toISOString(),
     };
     await saveOutboxCommand(command);
+    if (epoch !== sessionEpochRef.current) return;
     setPending((current) => [...current, {
       ...command,
       senderId: currentUser.id,
       senderDisplayName: currentUser.displayName,
       replyTo: null,
       forwardedFrom: command.forwardedFrom ?? null,
-      status: 'sending',
+      status: 'queued',
     }]);
-    void enqueueCommand(command);
+    if (socketRef.current?.connected) void enqueueCommand(command);
   }, [currentUser, enqueueCommand]);
 
   const togglePin = useCallback(async (messageId: string) => {
@@ -640,12 +674,27 @@ export function useMessenger(currentUser: User) {
 
   const retryMessage = useCallback(async (clientMessageId: string) => {
     const command = (await listOutboxCommands(currentUser.id)).find((item) => item.clientMessageId === clientMessageId);
-    if (command) {
+    if (command && !discardingRef.current.has(clientMessageId)) {
       const retryCommand = { ...command, blocked: false };
       await saveOutboxCommand(retryCommand);
       await enqueueCommand(retryCommand);
     }
   }, [currentUser.id, enqueueCommand]);
+
+  const discardMessage = useCallback(async (clientMessageId: string) => {
+    if (commandQueueRef.current.has(clientMessageId) || discardingRef.current.has(clientMessageId)) {
+      setError('Дождитесь завершения текущей попытки отправки');
+      return;
+    }
+    discardingRef.current.add(clientMessageId);
+    try {
+      await removeOutboxCommand(clientMessageId);
+      setPending((current) => current.filter((item) => item.clientMessageId !== clientMessageId));
+    } catch {
+      discardingRef.current.delete(clientMessageId);
+      setError('Не удалось удалить сообщение из локальной очереди');
+    }
+  }, []);
 
   const openCreatedConversation = useCallback((conversation: Conversation) => {
     dispatch(messengerApi.util.invalidateTags([{ type: 'ConversationList', id: 'LIST' }]));
@@ -691,11 +740,16 @@ export function useMessenger(currentUser: User) {
     loadNewer,
     ensureMessage,
     searchConversationMessages,
+    searchRevision,
     sendMessage,
+    applyMessageUpdate,
+    acceptAttachment,
+    markVisibleRead,
     toggleReaction,
     forwardMessage,
     togglePin,
     retryMessage,
+    discardMessage,
     openCreatedConversation,
     closeConversation,
   };

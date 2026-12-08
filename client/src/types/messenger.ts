@@ -2,7 +2,7 @@ export type UserStatus = 'ACTIVE' | 'DISABLED';
 export type ConversationType = 'DIRECT' | 'GROUP';
 export type MemberRole = 'OWNER' | 'MEMBER';
 export type ConnectionState = 'connecting' | 'online' | 'offline' | 'synchronizing';
-export type PendingStatus = 'sending' | 'failed';
+export type PendingStatus = 'queued' | 'sending' | 'failed';
 export type CallMode = 'audio' | 'video';
 export type CallDirection = 'incoming' | 'outgoing';
 export type CallStatus = 'ringing' | 'connecting' | 'active';
@@ -24,6 +24,10 @@ export interface Member {
 }
 
 export interface Message {
+  attachment?: { name: string; size: number; contentType: string };
+  kind?: 'text' | 'call' | 'pin' | 'member-added' | 'member-removed' | 'owner-changed';
+  editedAt?: string | null;
+  deletedAt?: string | null;
   id: string;
   conversationId: string;
   senderId: string;

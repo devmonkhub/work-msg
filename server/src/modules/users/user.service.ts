@@ -4,7 +4,7 @@ export class UserService {
   constructor(private readonly users: UserRepository) {}
 
   list() {
-    return this.users.list();
+    return this.users.list().filter(({ status }) => status === 'ACTIVE');
   }
 
   findById(id: string) {

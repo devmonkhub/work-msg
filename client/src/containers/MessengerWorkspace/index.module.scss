@@ -57,6 +57,12 @@
   padding: 12px;
 }
 
+.notificationSettings {
+  display: flex;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
 .profileRow {
   display: flex;
   flex-direction: row;

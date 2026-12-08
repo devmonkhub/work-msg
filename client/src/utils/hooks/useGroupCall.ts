@@ -127,6 +127,7 @@ export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
           if (generation !== generationRef.current || !socket.connected) return;
           joiningRef.current = false;
           if (timeoutError || !result?.ok) {
+            if (timeoutError) socket.emit('group-call:leave', { conversationId: conversation.id });
             setNotice(result && !result.ok ? result.error.message : 'Сервер не ответил на запрос звонка');
             cleanup();
             return;
@@ -140,15 +141,24 @@ export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
           };
           setAvailableCall(null);
           updateSession(nextSession);
-          for (const peer of result.participants) {
-            const connection = createConnection(conversation.id, peer);
-            const offer = await connection.createOffer();
-            await connection.setLocalDescription(offer);
-            socket.emit('group-call:offer', {
-              conversationId: conversation.id,
-              targetUserId: peer.id,
-              description: offer,
-            });
+          try {
+            for (const peer of result.participants) {
+              const connection = createConnection(conversation.id, peer);
+              const offer = await connection.createOffer();
+              if (generation !== generationRef.current) return;
+              await connection.setLocalDescription(offer);
+              if (generation !== generationRef.current) return;
+              socket.emit('group-call:offer', {
+                conversationId: conversation.id,
+                targetUserId: peer.id,
+                description: offer,
+              });
+            }
+          } catch {
+            if (generation !== generationRef.current) return;
+            socket.emit('group-call:leave', { conversationId: conversation.id });
+            setNotice('Не удалось подключить медиа к групповому звонку');
+            cleanup();
           }
         }
       );

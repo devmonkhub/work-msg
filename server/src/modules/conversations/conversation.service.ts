@@ -44,27 +44,49 @@ export class ConversationService {
 
   addMember(userId: string, conversationId: string, memberId: string) {
     const addedUser = this.users.requireActive(memberId);
-    this.conversations.addMember(conversationId, userId, memberId);
-    this.messages.send(userId, {
-      conversationId,
-      clientMessageId: randomUUID(),
-      body: `👤 ${addedUser.displayName} добавлен(а) в беседу`,
+    const { persisted, updatedConversation } = this.conversations.inTransaction(() => {
+      this.conversations.addMember(conversationId, userId, memberId);
+      const persisted = this.messages.persist(userId, {
+        conversationId,
+        clientMessageId: randomUUID(),
+        body: `👤 ${addedUser.displayName} добавлен(а) в беседу`,
+      }, 'member-added');
+      return { persisted, updatedConversation: this.conversations.getById(conversationId, userId) };
     });
-    const updatedConversation = this.conversations.getById(conversationId, userId);
+    this.messages.publishPersisted(persisted);
     this.events.conversationChanged(updatedConversation);
     return updatedConversation;
   }
 
+  transferOwnership(userId: string, conversationId: string, memberId: string) {
+    const successor = this.users.requireActive(memberId);
+    const { conversation, persisted } = this.conversations.inTransaction(() => {
+      this.conversations.transferOwnership(conversationId, userId, memberId);
+      const persisted = this.messages.persist(userId, {
+        conversationId,
+        clientMessageId: randomUUID(),
+        body: `👤 ${successor.displayName} теперь владелец беседы`,
+      }, 'owner-changed');
+      return { conversation: this.conversations.getById(conversationId, userId), persisted };
+    });
+    this.messages.publishPersisted(persisted);
+    this.events.conversationChanged(conversation);
+    return conversation;
+  }
+
   removeMember(userId: string, conversationId: string, memberId: string) {
     const removedUser = this.users.requireActive(memberId);
-    this.conversations.removeMember(conversationId, userId, memberId);
-    this.messages.send(userId, {
-      conversationId,
-      clientMessageId: randomUUID(),
-      body: `👤 ${removedUser.displayName} исключён(а) из беседы`,
+    const { persisted, updatedConversation } = this.conversations.inTransaction(() => {
+      this.conversations.removeMember(conversationId, userId, memberId);
+      const persisted = this.messages.persist(userId, {
+        conversationId,
+        clientMessageId: randomUUID(),
+        body: `👤 ${removedUser.displayName} исключён(а) из беседы`,
+      }, 'member-removed');
+      return { persisted, updatedConversation: this.conversations.getById(conversationId, userId) };
     });
     this.events.membershipRemoved(conversationId, memberId);
-    const updatedConversation = this.conversations.getById(conversationId, userId);
+    this.messages.publishPersisted(persisted);
     this.events.conversationChanged(updatedConversation);
     return updatedConversation;
   }
@@ -77,7 +99,7 @@ export class ConversationService {
         conversationId,
         clientMessageId: randomUUID(),
         body: `👤 ${leavingUser.displayName} покинул(а) беседу`,
-      });
+      }, 'member-removed');
       this.conversations.leaveGroup(conversationId, userId);
       return message;
     });

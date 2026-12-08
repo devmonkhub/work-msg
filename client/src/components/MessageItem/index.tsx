@@ -26,6 +26,7 @@ import {
 
 import type { Message, PendingMessage, ReplyPreview, User } from '@/types/messenger';
 import { MessageBody } from '@components/MessageBody';
+import { MessageAttachment } from '@components/MessageAttachment';
 import { MessageReadersDialog } from '@components/MessageReadersDialog';
 import { UserAvatar } from '@components/UserAvatar';
 import styles from './index.module.scss';
@@ -52,6 +53,8 @@ type MessageItemProps = {
   onJumpToMessage: (replyTo: ReplyPreview) => void;
   onTogglePin: (messageId: string) => void;
   onForward: (message: Message) => void;
+  onEdit: (message: Message) => void;
+  onDelete: (message: Message) => void;
 };
 
 export function MessageItem({
@@ -74,25 +77,21 @@ export function MessageItem({
   onJumpToMessage,
   onTogglePin,
   onForward,
+  onEdit,
+  onDelete,
 }: MessageItemProps) {
   const [menuPosition, setMenuPosition] = useState<{ top: number; left: number } | null>(null);
   const [reactionAnchor, setReactionAnchor] = useState<HTMLElement | null>(null);
   const [readersOpen, setReadersOpen] = useState(false);
-  const pinNotificationTarget = value.body.startsWith('📌 Закреплено сообщение')
-    ? value.replyTo
-    : null;
-  const notificationKind = value.body.startsWith('📞')
-    ? 'call'
-    : value.body.startsWith('📌')
-      ? 'pin'
-      : value.body.startsWith('👤')
-        ? value.body.includes('исключён') || value.body.includes('покинул') ? 'member-removed' : 'member-added'
-        : null;
+  const kind = savedMessage?.kind;
+  const pinNotificationTarget = kind === 'pin' ? value.replyTo : null;
+  const notificationKind = kind === 'owner-changed' ? 'member-added' : kind !== 'text' ? kind : null;
+  const canAct = Boolean(savedMessage && !savedMessage.deletedAt);
   const notificationText = notificationKind ? value.body.replace(/^(📞|📌|👤)\s*/u, '') : value.body;
 
   const openMenu = (event: MouseEvent) => {
     event.preventDefault();
-    if (!savedMessage) return;
+    if (!canAct) return;
     setMenuPosition({ top: event.clientY, left: event.clientX });
   };
 
@@ -233,9 +232,12 @@ export function MessageItem({
               <Typography component="span">{value.body}</Typography>
             </button>
           ) : (
-            <MessageBody body={value.body} />
+            savedMessage?.attachment ? <MessageAttachment message={savedMessage} /> : <MessageBody body={value.body} />
           )}
           {!groupLayout && children}
+          {savedMessage?.editedAt && !savedMessage.deletedAt && (
+            <Typography variant="caption" color="text.secondary">Изменено</Typography>
+          )}
         </Paper>
 
         {savedMessage && savedMessage.reactions.length > 0 && (
@@ -256,7 +258,7 @@ export function MessageItem({
         )}
       </Box>
 
-      {savedMessage && (
+      {canAct && (
         <Box className={styles.actions}>
           {groupLayout && !own && sender && (
             <Tooltip title="Написать лично">
@@ -283,7 +285,7 @@ export function MessageItem({
 
       <Menu
         anchorEl={reactionAnchor}
-        open={Boolean(reactionAnchor)}
+        open={canAct && Boolean(reactionAnchor)}
         onClose={() => setReactionAnchor(null)}
       >
         <Box className={styles.reactionPicker}>
@@ -297,7 +299,7 @@ export function MessageItem({
 
       <Menu
         className={styles.contextMenu!}
-        open={Boolean(menuPosition)}
+        open={canAct && Boolean(menuPosition)}
         onClose={() => setMenuPosition(null)}
         anchorReference="anchorPosition"
         anchorPosition={menuPosition ?? { top: 0, left: 0 }}
@@ -308,9 +310,11 @@ export function MessageItem({
           </MenuItem>
         )}
         <MenuItem onClick={reply}><Reply fontSize="small" />Ответить</MenuItem>
-        <MenuItem onClick={() => { setMenuPosition(null); onForward(savedMessage!); }}>
-          <Forward fontSize="small" />Переслать
-        </MenuItem>
+        {savedMessage && !savedMessage.attachment && (
+          <MenuItem onClick={() => { setMenuPosition(null); onForward(savedMessage); }}>
+            <Forward fontSize="small" />Переслать
+          </MenuItem>
+        )}
         <MenuItem onClick={() => { setMenuPosition(null); onTogglePin(savedMessage!.id); }}>
           {savedMessage?.isPinned ? <PushPin fontSize="small" /> : <PushPinOutlined fontSize="small" />}
           {savedMessage?.isPinned ? 'Открепить' : 'Закрепить'}
@@ -321,6 +325,12 @@ export function MessageItem({
           </MenuItem>
         )}
         <MenuItem onClick={() => void copy()}><ContentCopy fontSize="small" />Копировать текст</MenuItem>
+        {own && savedMessage && !savedMessage.forwardedFrom && !savedMessage.attachment && (
+          <MenuItem onClick={() => { setMenuPosition(null); onEdit(savedMessage); }}>Редактировать</MenuItem>
+        )}
+        {own && savedMessage && (
+          <MenuItem onClick={() => { setMenuPosition(null); onDelete(savedMessage); }}>Удалить</MenuItem>
+        )}
         <Box className={styles.contextReactions}>
           <Typography variant="caption">Поставить реакцию</Typography>
           <Box className={styles.reactionPicker}>

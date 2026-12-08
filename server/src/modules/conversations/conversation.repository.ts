@@ -210,6 +210,21 @@ export class ConversationRepository {
     return this.getById(conversationId, actorId);
   }
 
+  transferOwnership(conversationId: string, actorId: string, userId: string): ConversationDto {
+    return this.inTransaction(() => {
+      const { member: owner } = this.requireOwner(conversationId, actorId);
+      if (actorId === userId) throw errors.validation('Выберите другого участника');
+      this.users.requireActive(userId);
+      const member = this.findActiveMember(conversationId, userId);
+      if (!member) throw errors.notFound('Участник не найден');
+
+      const setRole = this.database.prepare('UPDATE conversation_members SET role = ? WHERE id = ?');
+      setRole.run('MEMBER', owner.id);
+      setRole.run('OWNER', member.id);
+      return this.getById(conversationId, actorId);
+    });
+  }
+
   removeMember(conversationId: string, actorId: string, userId: string): ConversationDto {
     this.requireOwner(conversationId, actorId);
     const member = this.findActiveMember(conversationId, userId);

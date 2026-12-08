@@ -49,6 +49,12 @@ export function registerConversationRoutes(app: FastifyInstance, conversations: 
     return { conversation: conversations.removeMember(request.currentUserId, id, userId) };
   });
 
+  app.patch('/api/v1/conversations/:id/owner', (request) => {
+    const { id } = idParamsSchema.parse(request.params);
+    const { userId } = addMemberSchema.parse(request.body);
+    return { conversation: conversations.transferOwnership(request.currentUserId, id, userId) };
+  });
+
   app.post('/api/v1/conversations/:id/leave', (request, reply) => {
     const { id } = idParamsSchema.parse(request.params);
     conversations.leave(request.currentUserId, id);

@@ -1,5 +1,7 @@
 import type { UserDto, UserStatus } from '../users/user.types.js';
 
+export type MessageKind = 'text' | 'call' | 'pin' | 'member-added' | 'member-removed' | 'owner-changed';
+
 export interface MessageReactionDto {
   emoji: string;
   count: number;
@@ -20,6 +22,10 @@ export interface ForwardPreviewDto {
 }
 
 export interface MessageDto {
+  attachment?: { name: string; size: number; contentType: string };
+  kind: MessageKind;
+  editedAt: string | null;
+  deletedAt: string | null;
   id: string;
   conversationId: string;
   senderId: string;
@@ -36,6 +42,15 @@ export interface MessageDto {
 }
 
 export interface MessageRow {
+  attachment_name?: string;
+  attachment_size?: number;
+  attachment_content_type?: string;
+  kind: MessageKind;
+  edited_at: string | null;
+  deleted_at: string | null;
+  original_command_body_hash: string | null;
+  forward_author_snapshot: string | null;
+  forward_body_snapshot: string | null;
   id: string;
   conversation_id: string;
   sender_id: string;

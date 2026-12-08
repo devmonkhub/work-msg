@@ -8,7 +8,8 @@ export function createSocketServer(app: FastifyInstance, config: AppConfig): Soc
     cors: { origin: config.clientOrigin, credentials: true },
     serveClient: false,
     allowRequest(request, callback) {
-      callback(null, request.headers.origin === config.clientOrigin);
+      const { origin, 'sec-fetch-site': fetchSite } = request.headers;
+      callback(null, origin === config.clientOrigin || (origin === undefined && fetchSite === 'same-origin'));
     },
   });
 }

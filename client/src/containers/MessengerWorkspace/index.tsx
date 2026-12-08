@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AddComment, ArrowBack, Call, GroupAdd, Logout, PeopleAltOutlined, PushPinOutlined, Search, Videocam } from '@mui/icons-material';
+import { AddComment, ArrowBack, Call, GroupAdd, Link as LinkIcon, Logout, NotificationsNone, NotificationsOffOutlined, PeopleAltOutlined, PushPinOutlined, Search, Videocam } from '@mui/icons-material';
 import {
   Alert,
   Box,
@@ -19,6 +19,7 @@ import { ConversationList } from '@components/ConversationList';
 import { ConversationDetailsPanel } from '@components/ConversationDetailsPanel';
 import { ConversationSearch } from '@components/ConversationSearch';
 import { MessageComposer } from '@components/MessageComposer';
+import { AttachmentPicker } from '@components/AttachmentPicker';
 import { MessageList } from '@components/MessageList';
 import { PresenceIndicator } from '@components/PresenceIndicator';
 import { UserAvatar } from '@components/UserAvatar';
@@ -28,6 +29,7 @@ import { CallDialog } from '@containers/CallDialog';
 import { GroupMembersDialog } from '@containers/GroupMembersDialog';
 import { GroupCallDialog } from '@containers/GroupCallDialog';
 import { ForwardMessageDialog } from '@containers/ForwardMessageDialog';
+import { ChangeMessageDialog } from '@containers/ChangeMessageDialog';
 import { PinnedMessagesDialog } from '@containers/PinnedMessagesDialog';
 import { useCreateDirectMutation, useDeleteSessionMutation, useGetPinnedMessagesQuery } from '@services/api/messenger';
 import type { Message, User } from '@/types/messenger';
@@ -35,12 +37,14 @@ import { apiErrorMessage } from '@utils/apiError';
 import { useMessenger } from '@utils/hooks/useMessenger';
 import { useDirectCall } from '@utils/hooks/useDirectCall';
 import { useGroupCall } from '@utils/hooks/useGroupCall';
+import { useChatNotifications } from '@utils/hooks/useChatNotifications';
 import styles from './index.module.scss';
 
 type DialogKind = 'direct' | 'group' | null;
 
 export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser: User; onUserChange: (user: User | null) => void }) {
   const messenger = useMessenger(currentUser);
+  const notifications = useChatNotifications(messenger.socket, currentUser.id, messenger.selectedId, messenger.conversations);
   const call = useDirectCall({ socket: messenger.socket, currentUser });
   const groupCall = useGroupCall({ socket: messenger.socket, currentUser });
   const [dialogKind, setDialogKind] = useState<DialogKind>(null);
@@ -48,13 +52,16 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
   const [search, setSearch] = useState('');
   const [replyingTo, setReplyingTo] = useState<Message | null>(null);
   const [focusMessage, setFocusMessage] = useState<{ id: string; sequence: number; requestId: number } | null>(null);
+  const [historyView, setHistoryView] = useState(0);
   const wideLayout = useMediaQuery('(min-width:1200px)');
   const [detailsOpen, setDetailsOpen] = useState(wideLayout);
   const [pinnedAnchorEl, setPinnedAnchorEl] = useState<HTMLElement | null>(null);
   const [forwardingMessage, setForwardingMessage] = useState<Message | null>(null);
+  const [messageChange, setMessageChange] = useState<{ message: Message; mode: 'edit' | 'delete' } | null>(null);
   const [profileUser, setProfileUser] = useState<User | null>(null);
   const [profileAnchorEl, setProfileAnchorEl] = useState<HTMLElement | null>(null);
   const focusRequestRef = useRef(0);
+  const requestedChat = useRef(new URLSearchParams(window.location.search).get('chat'));
   const [logout] = useDeleteSessionMutation();
   const [createDirect] = useCreateDirectMutation();
   const { data: pinnedMessages = [] } = useGetPinnedMessagesQuery(
@@ -78,6 +85,24 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
   }, [messenger.conversations, search]);
 
   const directPeerOnline = Boolean(directPeer && messenger.onlineUserIds.has(directPeer.id));
+  const { conversations, selectConversation } = messenger;
+
+  useEffect(() => {
+    const target = conversations.find(({ id }) => id === requestedChat.current);
+    if (!target) return;
+    requestedChat.current = null;
+    void selectConversation(target);
+  }, [conversations, selectConversation]);
+
+  useEffect(() => {
+    const openNotice = (event: Event) => {
+      const id: unknown = (event as CustomEvent<unknown>).detail;
+      const target = conversations.find((conversation) => conversation.id === id);
+      if (target) void selectConversation(target);
+    };
+    window.addEventListener('messenger:open-notice', openNotice);
+    return () => window.removeEventListener('messenger:open-notice', openNotice);
+  }, [conversations, selectConversation]);
   const callDisabled = !directPeerOnline || messenger.connection !== 'online' || Boolean(call.session) || Boolean(groupCall.session);
   const groupCallDisabled = messenger.connection !== 'online' || Boolean(call.session) || Boolean(groupCall.session);
 
@@ -86,6 +111,7 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
     setFocusMessage(null);
     setPinnedAnchorEl(null);
     setForwardingMessage(null);
+    setMessageChange(null);
     setProfileUser(null);
     setProfileAnchorEl(null);
   }, [messenger.selectedId]);
@@ -97,8 +123,19 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
   const handleLogout = async () => {
     try {
       await logout().unwrap();
-    } finally {
       onUserChange(null);
+    } catch (requestError) {
+      messenger.setError(apiErrorMessage(requestError));
+    }
+  };
+
+  const copyConversationLink = async (id: string) => {
+    const url = new URL('/', window.location.origin);
+    url.searchParams.set('chat', id);
+    try {
+      await navigator.clipboard.writeText(url.href);
+    } catch {
+      messenger.setError('Не удалось скопировать ссылку на беседу');
     }
   };
 
@@ -155,6 +192,16 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
         </Box>
         <Divider />
         <Box className={styles.profile}>
+          <Box className={styles.notificationSettings}>
+            <Button size="small" aria-pressed={notifications.settings.sound} onClick={notifications.toggleSound}>
+              {notifications.settings.sound ? 'Выключить звук' : 'Включить звук'}
+            </Button>
+            {notifications.permission === 'default' && (
+              <Button size="small" onClick={() => void notifications.requestPermission().catch(() => undefined)}>
+                Уведомления браузера
+              </Button>
+            )}
+          </Box>
           <Box className={styles.profileRow}>
             <UserAvatar user={currentUser} size={38} />
             <Box className={styles.profileText}>
@@ -197,10 +244,22 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
                 <ConversationSearch
                   key={messenger.selectedConversation.id}
                   onSearch={messenger.searchConversationMessages}
+                  revision={messenger.searchRevision}
                   onSelect={focusFoundMessage}
                 />
               )}
               <Box className={styles.headerActions}>
+                <IconButton title="Скопировать ссылку на беседу" aria-label="Скопировать ссылку на беседу"
+                  onClick={() => void copyConversationLink(messenger.selectedConversation!.id)}>
+                  <LinkIcon />
+                </IconButton>
+                <IconButton aria-label="Приглушить уведомления" title="Приглушить уведомления"
+                  aria-pressed={notifications.settings.muted.includes(messenger.selectedConversation.id)}
+                  onClick={() => notifications.toggleMute(messenger.selectedConversation!.id)}>
+                  {notifications.settings.muted.includes(messenger.selectedConversation.id)
+                    ? <NotificationsOffOutlined />
+                    : <NotificationsNone />}
+                </IconButton>
                 {messenger.selectedConversation.type === 'GROUP' && (
                   <IconButton
                     color={detailsOpen ? 'primary' : 'default'}
@@ -262,7 +321,7 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
             <Box className={styles.conversationShell}>
               <Box className={styles.chatColumn}>
                 <MessageList
-                  key={messenger.selectedConversation.id}
+                  key={`${messenger.selectedConversation.id}:${historyView}`}
                   messages={messenger.messages}
                   pending={messenger.pending}
                   members={messenger.selectedConversation.members}
@@ -277,6 +336,7 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
                   onLoadOlder={() => void messenger.loadOlder()}
                   onLoadNewer={() => void messenger.loadNewer()}
                   onRetry={(id) => void messenger.retryMessage(id)}
+                  onDiscard={(id) => void messenger.discardMessage(id)}
                   onReply={setReplyingTo}
                   onToggleReaction={(messageId, emoji) => void messenger.toggleReaction(messageId, emoji)}
                   onWriteDirect={(userId) => void openDirectFromMessage(userId)}
@@ -288,23 +348,43 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
                   focusMessage={focusMessage}
                   onTogglePin={(messageId) => void messenger.togglePin(messageId)}
                   onForward={setForwardingMessage}
+                  onEdit={(message) => setMessageChange({ message, mode: 'edit' })}
+                  onDelete={(message) => setMessageChange({ message, mode: 'delete' })}
+                  onReadThrough={messenger.markVisibleRead}
+                  readEnabled={messenger.connection === 'online'}
+                  onLatest={() => {
+                    if (!messenger.selectedConversation) return;
+                    setFocusMessage(null);
+                    setHistoryView((view) => view + 1);
+                    void messenger.selectConversation(messenger.selectedConversation);
+                  }}
                 />
                 <MessageComposer
-                  disabled={messenger.connection !== 'online'}
+                  key={`${currentUser.id}:${messenger.selectedConversation.id}`}
+                  draftKey={`ems-messenger:draft:${currentUser.id}:${messenger.selectedConversation.id}`}
                   replyTo={replyingTo}
                   onCancelReply={() => setReplyingTo(null)}
-                  onSend={(body) => {
-                    void messenger.sendMessage(body, replyingTo ?? undefined);
-                    setReplyingTo(null);
+                  onSend={async (body) => {
+                    const saved = await messenger.sendMessage(body, replyingTo ?? undefined);
+                    if (saved) setReplyingTo((current) => current === replyingTo ? null : current);
+                    return saved;
                   }}
+                />
+                <AttachmentPicker
+                  key={messenger.selectedConversation.id}
+                  conversationId={messenger.selectedConversation.id}
+                  connected={messenger.connection === 'online'}
+                  onSent={messenger.acceptAttachment}
                 />
               </Box>
               {messenger.selectedConversation.type === 'GROUP' && detailsOpen && (
                 <ConversationDetailsPanel
+                  key={messenger.selectedConversation.id}
                   conversation={messenger.selectedConversation}
                   currentUserId={currentUser.id}
                   onlineUserIds={messenger.onlineUserIds}
                   onSearch={messenger.searchConversationMessages}
+                  searchRevision={messenger.searchRevision}
                   onSelectMessage={focusFoundMessage}
                   onOpenProfile={(user, anchorEl) => {
                     setProfileUser(user);
@@ -351,6 +431,10 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
           messenger.openCreatedConversation(conversation);
         }}
         onConversationUpdated={(conversation) => messenger.openCreatedConversation(conversation)}
+        onLeave={() => {
+          setMembersOpen(false);
+          messenger.closeConversation();
+        }}
       />
       <PinnedMessagesDialog
         conversationId={messenger.selectedConversation?.id ?? null}
@@ -360,6 +444,18 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
         onSelect={focusFoundMessage}
         onTogglePin={(messageId) => void messenger.togglePin(messageId)}
       />
+      {messageChange && (
+        <ChangeMessageDialog
+          key={messageChange.message.id}
+          {...messageChange}
+          onClose={() => setMessageChange(null)}
+          onSaved={(message) => {
+            messenger.applyMessageUpdate(message);
+            setReplyingTo((current) => current?.id === message.id ? (message.deletedAt ? null : message) : current);
+            setMessageChange((current) => current === messageChange ? null : current);
+          }}
+        />
+      )}
       <ForwardMessageDialog
         message={forwardingMessage}
         conversations={messenger.conversations}
@@ -400,6 +496,13 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
         onLeave={groupCall.leaveCall}
         onToggleMute={groupCall.toggleMute}
         onToggleCamera={groupCall.toggleCamera}
+      />
+      <Snackbar open={Boolean(notifications.notice)} autoHideDuration={5000} onClose={notifications.dismiss}
+        message={notifications.notice ? `${notifications.notice.title} · ${notifications.notice.body}` : ''}
+        action={<Button color="inherit" onClick={() => {
+          window.dispatchEvent(new CustomEvent('messenger:open-notice', { detail: notifications.notice?.conversationId }));
+          notifications.dismiss();
+        }}>Открыть</Button>}
       />
       <Snackbar open={Boolean(messenger.error)} autoHideDuration={5000} onClose={() => messenger.setError(null)}>
         <Alert severity="error" onClose={() => messenger.setError(null)}>{messenger.error}</Alert>

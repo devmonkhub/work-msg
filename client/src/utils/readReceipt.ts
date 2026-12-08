@@ -24,7 +24,7 @@ export function getReadReceipt(
 }
 
 export function readReceiptLabel(receipt: ReadReceipt): string {
-  if (receipt.readCount === 0) return 'Доставлено';
+  if (receipt.readCount === 0) return 'Отправлено';
   if (receipt.allRead && receipt.recipientCount === 1) return 'Прочитано';
   if (receipt.allRead) return 'Прочитано всеми';
   return `Прочитали ${receipt.readCount} из ${receipt.recipientCount}`;

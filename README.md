@@ -65,6 +65,8 @@ npm run build
 
 - [Подробный разбор архитектуры](docs/PROJECT_GUIDE.md)
 - [Статус повторного review и регрессионных проверок](docs/REVIEW_STATUS_2026-10-22.md)
+- [Предварительная оценка версии 1.0](docs/V1_ASSESSMENT_2026-12-08.md)
+- [Размещение и API версии 1.0](docs/V1_OPERATIONS.md)
 - [Backend](server/README.md)
 - [Frontend](client/README.md)
 

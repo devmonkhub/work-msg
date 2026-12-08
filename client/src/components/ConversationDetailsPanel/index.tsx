@@ -10,7 +10,8 @@ type ConversationDetailsPanelProps = {
   conversation: Conversation;
   currentUserId: string;
   onlineUserIds: ReadonlySet<string>;
-  onSearch: (query: string) => Promise<Message[]>;
+  onSearch: (query: string, before?: number) => Promise<Message[]>;
+  searchRevision: number;
   onSelectMessage: (message: Message) => void;
   onOpenProfile: (user: User, anchorEl: HTMLElement) => void;
   onManageMembers: () => void;
@@ -21,6 +22,7 @@ export function ConversationDetailsPanel({
   currentUserId,
   onlineUserIds,
   onSearch,
+  searchRevision,
   onSelectMessage,
   onOpenProfile,
   onManageMembers,
@@ -28,7 +30,7 @@ export function ConversationDetailsPanel({
   return (
     <Box component="aside" className={styles.panel}>
       <Box className={styles.panelHeader}>
-        <ConversationSearch compact onSearch={onSearch} onSelect={onSelectMessage} />
+        <ConversationSearch compact onSearch={onSearch} onSelect={onSelectMessage} revision={searchRevision} />
       </Box>
       <Box className={styles.tools}>
         <Button fullWidth startIcon={<ManageAccounts />} onClick={onManageMembers}>Управление</Button>

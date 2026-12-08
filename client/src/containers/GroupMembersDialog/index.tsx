@@ -22,7 +22,7 @@ import {
 
 import { UserAvatar } from '@components/UserAvatar';
 import { PresenceIndicator } from '@components/PresenceIndicator';
-import { useAddMemberMutation, useCreateDirectMutation, useRemoveMemberMutation } from '@services/api/messenger';
+import { useAddMemberMutation, useCreateDirectMutation, useLeaveConversationMutation, useRemoveMemberMutation, useTransferOwnershipMutation } from '@services/api/messenger';
 import type { Conversation, User } from '@/types/messenger';
 import { apiErrorMessage } from '@utils/apiError';
 import styles from './index.module.scss';
@@ -36,6 +36,7 @@ type GroupMembersDialogProps = {
   onClose: () => void;
   onOpenConversation: (conversation: Conversation) => void;
   onConversationUpdated: (conversation: Conversation) => void;
+  onLeave: () => void;
 };
 
 export function GroupMembersDialog({
@@ -47,23 +48,32 @@ export function GroupMembersDialog({
   onClose,
   onOpenConversation,
   onConversationUpdated,
+  onLeave,
 }: GroupMembersDialogProps) {
   const [openingUserId, setOpeningUserId] = useState<string | null>(null);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [changingUserId, setChangingUserId] = useState<string | null>(null);
+  const [nextOwner, setNextOwner] = useState<User | null>(null);
+  const [confirmLeave, setConfirmLeave] = useState(false);
   const [createDirect, { error: directError, isLoading: directLoading, reset: resetDirect }] = useCreateDirectMutation();
   const [addMember, { error: addError, isLoading: adding, reset: resetAdd }] = useAddMemberMutation();
   const [removeMember, { error: removeError, isLoading: removing, reset: resetRemove }] = useRemoveMemberMutation();
-  const busy = directLoading || adding || removing;
-  const error = directError ?? addError ?? removeError;
+  const [transferOwnership, { error: transferError, isLoading: transferring, reset: resetTransfer }] = useTransferOwnershipMutation();
+  const [leaveConversation, { error: leaveError, isLoading: leaving, reset: resetLeave }] = useLeaveConversationMutation();
+  const busy = directLoading || adding || removing || transferring || leaving;
+  const error = directError ?? addError ?? removeError ?? transferError ?? leaveError;
 
   const close = () => {
     if (busy) return;
     setOpeningUserId(null);
     setSelectedUser(null);
+    setNextOwner(null);
+    setConfirmLeave(false);
     resetDirect();
     resetAdd();
     resetRemove();
+    resetTransfer();
+    resetLeave();
     onClose();
   };
 
@@ -102,6 +112,30 @@ export function GroupMembersDialog({
       close();
     } catch {
       setOpeningUserId(null);
+    }
+  };
+
+  const confirmTransfer = async () => {
+    if (!conversation || !nextOwner) return;
+    try {
+      const updated = await transferOwnership({ id: conversation.id, userId: nextOwner.id }).unwrap();
+      onConversationUpdated(updated);
+    } catch {
+      // The mutation error is shown below.
+    } finally {
+      setNextOwner(null);
+    }
+  };
+
+  const leave = async () => {
+    if (!conversation) return;
+    try {
+      await leaveConversation(conversation.id).unwrap();
+      onLeave();
+    } catch {
+      // The mutation error is shown in the dialog.
+    } finally {
+      setConfirmLeave(false);
     }
   };
 
@@ -172,6 +206,11 @@ export function GroupMembersDialog({
                         Написать
                       </Button>
                       {isOwner && role !== 'OWNER' && (
+                        <Button size="small" disabled={busy || user.status !== 'ACTIVE'} onClick={() => setNextOwner(user)}>
+                          Передать владение
+                        </Button>
+                      )}
+                      {isOwner && role !== 'OWNER' && (
                         <Button
                           size="small"
                           color="error"
@@ -207,7 +246,26 @@ export function GroupMembersDialog({
         </List>
       </DialogContent>
       <DialogActions>
-        <Button onClick={close} disabled={busy}>Закрыть</Button>
+        {nextOwner ? (
+          <>
+            <Button onClick={() => setNextOwner(null)} disabled={busy}>Отмена</Button>
+            <Button onClick={() => void confirmTransfer()} disabled={busy}>
+              Подтвердить передачу — {nextOwner.displayName}
+            </Button>
+          </>
+        ) : confirmLeave ? (
+          <>
+            <Button onClick={() => setConfirmLeave(false)} disabled={busy}>Отмена</Button>
+            <Button color="error" onClick={() => void leave()} disabled={busy}>Подтвердить выход</Button>
+          </>
+        ) : (
+          <>
+            {conversation && !isOwner && (
+              <Button color="error" onClick={() => setConfirmLeave(true)} disabled={busy}>Выйти из группы</Button>
+            )}
+            <Button onClick={close} disabled={busy}>Закрыть</Button>
+          </>
+        )}
       </DialogActions>
     </Dialog>
   );

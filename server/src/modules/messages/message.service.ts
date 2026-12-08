@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { EventPublisher } from '../../application/event-publisher.js';
 import { errors } from '../../shared/errors/errors.js';
 import type { MessageRepository } from './message.repository.js';
-import type { MessageCursor, SendMessageCommand } from './message.types.js';
+import type { MessageCursor, MessageKind, SendMessageCommand } from './message.types.js';
 
 export class MessageService {
   constructor(
@@ -16,17 +16,17 @@ export class MessageService {
     return this.messages.list(conversationId, userId, cursor);
   }
 
-  search(userId: string, conversationId: string, query: string, limit: number) {
-    return this.messages.search(conversationId, userId, query, limit);
+  search(userId: string, conversationId: string, query: string, limit: number, before?: number) {
+    return this.messages.search(conversationId, userId, query, limit, before);
   }
 
-  send(userId: string, command: SendMessageCommand) {
-    const result = this.persist(userId, command);
+  send(userId: string, command: SendMessageCommand, kind: MessageKind = 'text') {
+    const result = this.persist(userId, command, kind);
     this.publishPersisted(result);
     return { ok: true as const, ...result };
   }
 
-  persist(userId: string, command: SendMessageCommand) {
+  persist(userId: string, command: SendMessageCommand, kind: MessageKind = 'text') {
     const body = command.body.trim();
     if (!body || body.length > this.maxLength) {
       throw errors.validation(`Сообщение должно содержать от 1 до ${this.maxLength} символов`);
@@ -38,7 +38,8 @@ export class MessageService {
       command.clientMessageId,
       body,
       command.replyToMessageId,
-      command.forwardedFromMessageId
+      command.forwardedFromMessageId,
+      kind
     );
     return result;
   }
@@ -57,17 +58,28 @@ export class MessageService {
     return this.messages.listPinned(conversationId, userId);
   }
 
-  togglePin(userId: string, messageId: string) {
-    const message = this.messages.togglePin(messageId, userId);
+  changeOwnMessage(userId: string, messageId: string, body: string | null) {
+    const text = body?.trim() ?? null;
+    if (text !== null && (!text || text.length > this.maxLength)) {
+      throw errors.validation(`Сообщение должно содержать от 1 до ${this.maxLength} символов`);
+    }
+    const message = this.messages.changeOwnMessage(messageId, userId, text);
     this.events.messageChanged(message);
-    if (message.isPinned) {
-      this.send(userId, {
-        conversationId: message.conversationId,
+    return { message };
+  }
+
+  togglePin(userId: string, messageId: string) {
+    const notices: ReturnType<MessageRepository['append']>[] = [];
+    const message = this.messages.togglePin(messageId, userId, (pinned) => {
+      notices.push(this.persist(userId, {
+        conversationId: pinned.conversationId,
         clientMessageId: randomUUID(),
         body: '📌 Закреплено сообщение',
-        replyToMessageId: message.id,
-      });
-    }
+        replyToMessageId: pinned.id,
+      }, 'pin'));
+    });
+    this.events.messageChanged(message);
+    for (const notice of notices) this.publishPersisted(notice);
     return { message };
   }
 

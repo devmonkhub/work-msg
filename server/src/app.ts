@@ -1,6 +1,6 @@
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import type { Server as SocketServer } from 'socket.io';
 
 import type { AppConfig } from './config.js';
@@ -9,12 +9,16 @@ import { migrateDatabase } from './database/migrate-database.js';
 import { openDatabase } from './database/open-database.js';
 import { registerAuthHooks } from './modules/auth/auth.hooks.js';
 import { registerAuthRoutes } from './modules/auth/auth.routes.js';
+import { registerKeycloakRoutes } from './modules/auth/keycloak.routes.js';
+import { SessionRepository } from './modules/auth/session.repository.js';
 import { ConversationRepository } from './modules/conversations/conversation.repository.js';
 import { registerConversationRoutes } from './modules/conversations/conversation.routes.js';
 import { ConversationService } from './modules/conversations/conversation.service.js';
 import { registerHealthRoutes } from './modules/health/health.routes.js';
 import { MessageRepository } from './modules/messages/message.repository.js';
 import { registerMessageRoutes } from './modules/messages/message.routes.js';
+import { registerAttachmentRoutes } from './modules/messages/attachment.routes.js';
+import { scheduleAttachmentCleanup } from './modules/messages/attachment-storage.js';
 import { MessageService } from './modules/messages/message.service.js';
 import { UserRepository } from './modules/users/user.repository.js';
 import { registerUserRoutes } from './modules/users/user.routes.js';
@@ -44,6 +48,8 @@ export interface BuiltApp {
 
 export async function buildApp(config: AppConfig): Promise<BuiltApp> {
   const app = Fastify({
+    logController: new LogController({ disableRequestLogging: true }),
+    requestTimeout: 120_000,
     logger:
       config.nodeEnv === 'test'
         ? false
@@ -65,7 +71,8 @@ export async function buildApp(config: AppConfig): Promise<BuiltApp> {
   migrateDatabase(database);
 
   const userRepository = new UserRepository(database);
-  userRepository.seed();
+  const sessions = new SessionRepository(database, userRepository);
+  if (config.nodeEnv !== 'production' && config.devAuthEnabled) userRepository.seed();
   const conversationRepository = new ConversationRepository(database, userRepository);
   const messageRepository = new MessageRepository(database, conversationRepository);
 
@@ -77,19 +84,25 @@ export async function buildApp(config: AppConfig): Promise<BuiltApp> {
   const messageService = new MessageService(messageRepository, events, config.messageMaxLength);
   const conversationService = new ConversationService(conversationRepository, userRepository, events, messageService);
 
-  registerAuthHooks(app, config, userRepository);
+  registerAuthHooks(app, config, sessions);
   registerErrorHandler(app);
   registerHealthRoutes(app, database);
-  registerAuthRoutes(app, config, userRepository, userService);
+  registerAuthRoutes(app, config, userRepository, userService, sessions, io);
+  registerKeycloakRoutes(app, config, userRepository, sessions);
   registerUserRoutes(app, userService);
   registerConversationRoutes(app, conversationService);
   registerMessageRoutes(app, messageService);
-  registerSocketHandlers(app, io, userRepository, conversationRepository, messageService, groupCalls);
+  await registerAttachmentRoutes(app, database, config.attachmentDirectory, messageRepository, messageService);
+  registerSocketHandlers(app, io, userRepository, conversationRepository, messageService, groupCalls, sessions);
 
-  app.addHook('onClose', async () => {
+  app.addHook('preClose', async () => {
     await new Promise<void>((resolve) => io.close(() => resolve()));
-    database.close();
   });
+  app.addHook('onClose', () => {
+    database.close();
+    return Promise.resolve();
+  });
+  scheduleAttachmentCleanup(app, database, config.attachmentDirectory);
 
   return {
     app,

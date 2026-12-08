@@ -5,7 +5,8 @@ import { z } from 'zod';
 import type { ConversationRepository } from '../modules/conversations/conversation.repository.js';
 import { socketSendMessageSchema, socketUpdateReadSchema } from '../modules/messages/message.schemas.js';
 import type { MessageService } from '../modules/messages/message.service.js';
-import { userIdFromSocketRequest } from '../modules/auth/session-reader.js';
+import { sessionFromSocketRequest } from '../modules/auth/session-reader.js';
+import type { SessionRepository } from '../modules/auth/session.repository.js';
 import type { UserRepository } from '../modules/users/user.repository.js';
 import { errors } from '../shared/errors/errors.js';
 import { uuidSchema } from '../shared/validation/common-schemas.js';
@@ -25,7 +26,7 @@ import { GroupCallRegistry } from './group-call-registry.js';
 import { PresenceRegistry } from './presence-registry.js';
 import { toSocketFailure } from './socket-failure.js';
 
-const socketDataSchema = z.object({ userId: uuidSchema });
+const socketDataSchema = z.object({ userId: uuidSchema, sessionId: z.string() });
 const unansweredCallTimeoutMs = 30_000;
 
 function acknowledge(acknowledgement: unknown, result: unknown): void {
@@ -40,7 +41,8 @@ export function registerSocketHandlers(
   users: UserRepository,
   conversations: ConversationRepository,
   messages: MessageService,
-  groupCalls: GroupCallRegistry
+  groupCalls: GroupCallRegistry,
+  sessions: SessionRepository
 ): void {
   const presence = new PresenceRegistry();
   const calls = new CallRegistry();
@@ -56,7 +58,7 @@ export function registerSocketHandlers(
         conversationId: call.conversationId,
         clientMessageId: `call-summary:${call.id}`,
         body: callSummaryBody(call, reason),
-      });
+      }, 'call');
     } catch (error) {
       app.log.error({ err: error, callId: call.id }, 'call summary persistence failed');
     }
@@ -64,7 +66,8 @@ export function registerSocketHandlers(
 
   io.use((socket, next) => {
     try {
-      Object.assign(socket.data as object, { userId: userIdFromSocketRequest(app, socket.request, users) });
+      const session = sessionFromSocketRequest(app, socket.request, sessions);
+      Object.assign(socket.data as object, { userId: session.userId, sessionId: session.id });
       next();
     } catch (error) {
       next(new Error(toSocketFailure(error).error.code));
@@ -72,7 +75,8 @@ export function registerSocketHandlers(
   });
 
   io.on('connection', async (socket) => {
-    const { userId } = socketDataSchema.parse(socket.data as unknown);
+    const { userId, sessionId } = socketDataSchema.parse(socket.data as unknown);
+    await socket.join(`session:${sessionId}`);
     await socket.join(`user:${userId}`);
     await socket.join(conversations.activeIdsForUser(userId).map((id) => `conversation:${id}`));
     const becameOnline = presence.connect(userId);
@@ -80,6 +84,22 @@ export function registerSocketHandlers(
     socket.emit('connection:ready', { userId });
     socket.emit('presence:snapshot', { userIds: presence.onlineUserIds() });
     if (becameOnline) io.emit('presence:updated', { userId, online: true });
+
+    const checkSession = () => {
+      try {
+        sessions.require(sessionId);
+        return true;
+      } catch {
+        socket.emit('session:ended');
+        socket.disconnect(true);
+        return false;
+      }
+    };
+    const sessionTimer = setInterval(checkSession, 30_000);
+    sessionTimer.unref();
+    socket.use((_packet, next) => {
+      if (checkSession()) next();
+    });
 
     socket.on('message:send', (payload: unknown, acknowledgement: unknown) => {
       try {
@@ -183,10 +203,12 @@ export function registerSocketHandlers(
         const { callId } = callIdSchema.parse(payload);
         const call = calls.requireParticipant(callId, userId);
         if (call.calleeId !== userId) throw errors.forbidden('Отклонить звонок может только вызываемый пользователь');
+        if (call.status !== 'ringing') throw errors.conflict('Звонок уже принят');
         calls.end(callId, userId);
         clearRingingTimeout(callId);
         publishCallSummary(call, 'rejected');
         io.to(`user:${call.callerId}`).emit('call:rejected', { callId });
+        socket.to(`user:${call.calleeId}`).emit('call:ended', { callId, reason: 'rejected' });
         acknowledge(acknowledgement, { ok: true });
       } catch (error) {
         acknowledge(acknowledgement, toSocketFailure(error));
@@ -196,10 +218,14 @@ export function registerSocketHandlers(
     socket.on('call:end', (payload: unknown, acknowledgement: unknown) => {
       try {
         const { callId } = callIdSchema.parse(payload);
+        const current = calls.requireParticipant(callId, userId);
+        const ownerSocket = current.callerId === userId ? current.callerSocketId : current.calleeSocketId;
+        if (ownerSocket && ownerSocket !== socket.id) throw errors.forbidden('Звонок открыт в другой вкладке');
         const call = calls.end(callId, userId);
         clearRingingTimeout(callId);
         publishCallSummary(call, callEndReason(call, userId));
-        io.to(`user:${calls.peerId(call, userId)}`).emit('call:ended', { callId, reason: 'peer-ended' });
+        socket.to(`user:${call.callerId}`).to(`user:${call.calleeId}`)
+          .emit('call:ended', { callId, reason: 'peer-ended' });
         acknowledge(acknowledgement, { ok: true });
       } catch (error) {
         acknowledge(acknowledgement, toSocketFailure(error));
@@ -214,9 +240,13 @@ export function registerSocketHandlers(
         if (calls.hasUser(userId)) throw errors.conflict('Сначала завершите личный звонок');
 
         const { existingParticipantIds } = groupCalls.join(conversationId, userId, socket.id, mode);
-        const participantIds = existingParticipantIds.filter((id) =>
-          conversation.members.some(({ user }) => user.id === id)
-        );
+        const activeMembers = new Map(conversation.members
+          .filter(({ user }) => user.status === 'ACTIVE')
+          .map(({ user }) => [user.id, user]));
+        const participants = existingParticipantIds.flatMap((id) => {
+          const user = activeMembers.get(id);
+          return user ? [user] : [];
+        });
         socket.to(`conversation:${conversationId}`).emit('group-call:user-joined', {
           conversationId,
           mode,
@@ -225,7 +255,7 @@ export function registerSocketHandlers(
         acknowledge(acknowledgement, {
           ok: true,
           mode,
-          participants: participantIds.map((id) => users.requireActive(id)),
+          participants,
         });
       } catch (error) {
         acknowledge(acknowledgement, toSocketFailure(error));
@@ -295,6 +325,7 @@ export function registerSocketHandlers(
     });
 
     socket.on('disconnect', (reason) => {
+      clearInterval(sessionTimer);
       const groupCallParticipant = groupCalls.leaveForSocket(socket.id);
       if (groupCallParticipant) {
         socket.to(`conversation:${groupCallParticipant.call.conversationId}`).emit('group-call:user-left', {

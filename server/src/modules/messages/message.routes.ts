@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 
 import { idParamsSchema } from '../../shared/validation/common-schemas.js';
 import { messageHistoryQuerySchema, messageSearchQuerySchema, sendMessageBodySchema, toggleReactionBodySchema, updateReadBodySchema } from './message.schemas.js';
@@ -8,8 +9,8 @@ import type { MessageCursor } from './message.types.js';
 export function registerMessageRoutes(app: FastifyInstance, messages: MessageService): void {
   app.get('/api/v1/conversations/:id/messages/search', (request) => {
     const { id } = idParamsSchema.parse(request.params);
-    const { query, limit } = messageSearchQuerySchema.parse(request.query);
-    return { messages: messages.search(request.currentUserId, id, query, limit) };
+    const { query, limit, beforeSequence } = messageSearchQuerySchema.parse(request.query);
+    return { messages: messages.search(request.currentUserId, id, query, limit, beforeSequence) };
   });
 
   app.get('/api/v1/conversations/:id/messages/pinned', (request) => {
@@ -38,6 +39,17 @@ export function registerMessageRoutes(app: FastifyInstance, messages: MessageSer
     };
     const result = messages.send(request.currentUserId, command);
     return reply.status(result.deduplicated ? 200 : 201).send(result);
+  });
+
+  app.patch('/api/v1/messages/:id', (request) => {
+    const { id } = idParamsSchema.parse(request.params);
+    const { body } = z.object({ body: z.string() }).parse(request.body);
+    return messages.changeOwnMessage(request.currentUserId, id, body);
+  });
+
+  app.delete('/api/v1/messages/:id', (request) => {
+    const { id } = idParamsSchema.parse(request.params);
+    return messages.changeOwnMessage(request.currentUserId, id, null);
   });
 
   app.post('/api/v1/messages/:id/reactions', (request) => {

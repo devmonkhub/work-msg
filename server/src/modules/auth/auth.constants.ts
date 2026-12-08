@@ -1,2 +1,2 @@
-export const SESSION_COOKIE = 'ems_messenger_dev_session';
+export const SESSION_COOKIE = 'ems_messenger_session';
 

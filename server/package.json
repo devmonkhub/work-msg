@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "main": "dist/index.js",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "prebuild": "npm run clean --silent",
@@ -25,6 +27,7 @@
     "@fastify/cors": "^11.1.0",
     "better-sqlite3": "^12.4.1",
     "fastify": "^5.6.1",
+    "openid-client": "^6.9.1",
     "socket.io": "^4.8.1",
     "zod": "^4.1.12"
   },

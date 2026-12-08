@@ -14,7 +14,6 @@ for (const suffix of ['', '-wal', '-shm']) {
 }
 const database = openDatabase(config.databasePath);
 migrateDatabase(database);
-const users = new UserRepository(database);
-users.seed();
+if (config.devAuthEnabled) new UserRepository(database).seed();
 database.close();
 console.log(`Database reset: ${config.databasePath}`);

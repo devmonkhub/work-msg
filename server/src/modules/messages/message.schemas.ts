@@ -16,6 +16,7 @@ export const messageHistoryQuerySchema = z
 export const messageSearchQuerySchema = z.object({
   query: z.string().trim().min(1).max(200),
   limit: z.coerce.number().int().min(1).max(100).default(50),
+  beforeSequence: z.coerce.number().int().positive().optional(),
 });
 
 export const sendMessageBodySchema = z.object({

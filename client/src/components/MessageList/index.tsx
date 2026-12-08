@@ -48,6 +48,7 @@ type MessageListProps = {
   onLoadOlder: () => void;
   onLoadNewer: () => void;
   onRetry: (clientMessageId: string) => void;
+  onDiscard: (clientMessageId: string) => void;
   onReply: (message: Message) => void;
   onToggleReaction: (messageId: string, emoji: string) => void;
   onWriteDirect: (userId: string) => void;
@@ -56,6 +57,11 @@ type MessageListProps = {
   focusMessage: { id: string; sequence: number; requestId: number } | null;
   onTogglePin: (messageId: string) => void;
   onForward: (message: Message) => void;
+  onEdit: (message: Message) => void;
+  onDelete: (message: Message) => void;
+  onReadThrough: (sequence: number) => void;
+  readEnabled: boolean;
+  onLatest: () => void;
 };
 
 export function MessageList({
@@ -73,6 +79,7 @@ export function MessageList({
   onLoadOlder,
   onLoadNewer,
   onRetry,
+  onDiscard,
   onReply,
   onToggleReaction,
   onWriteDirect,
@@ -81,6 +88,11 @@ export function MessageList({
   focusMessage,
   onTogglePin,
   onForward,
+  onEdit,
+  onDelete,
+  onReadThrough,
+  readEnabled,
+  onLatest,
 }: MessageListProps) {
   const highlightTimerRef = useRef<number | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
@@ -92,8 +104,49 @@ export function MessageList({
     ],
     [messages, pending]
   );
-  const entryKey = useCallback((entry: Entry) => entry.value.clientMessageId, []);
+  const entryKey = useCallback((entry: Entry) => `${entry.value.senderId}:${entry.value.clientMessageId}`, []);
   const virtualList = useMessageVirtualizer({ items: entries, getKey: entryKey });
+  const seen = useRef(new Set<number>());
+  const ownMember = members.find(({ user }) => user.id === currentUserId);
+  const readThrough = Math.max(ownMember?.lastReadSequence ?? 0, (ownMember?.visibleFromSequence ?? 1) - 1);
+  const firstSequence = messages[0]?.sequence;
+
+  useEffect(() => {
+    const viewport = virtualList.parentRef.current;
+    if (!viewport || firstSequence === undefined || loading || !readEnabled) return;
+    let frame = 0;
+    const inspect = () => {
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      const bounds = viewport.getBoundingClientRect();
+      if (!bounds.height) return;
+      for (const row of viewport.querySelectorAll<HTMLElement>('[data-read-sequence]')) {
+        const rect = row.getBoundingClientRect();
+        const shown = Math.min(rect.bottom, bounds.bottom) - Math.max(rect.top, bounds.top);
+        const sequence = Number(row.dataset.readSequence);
+        if (sequence > readThrough && shown >= Math.min(rect.height, bounds.height, 24) && shown > 0) seen.current.add(sequence);
+      }
+      for (const sequence of seen.current) if (sequence <= readThrough) seen.current.delete(sequence);
+      let next = readThrough;
+      while (seen.current.has(next + 1)) next += 1;
+      if (next > readThrough) onReadThrough(next);
+    };
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(inspect);
+    };
+    schedule();
+    viewport.addEventListener('scroll', schedule, { passive: true });
+    document.addEventListener('visibilitychange', schedule);
+    window.addEventListener('focus', schedule);
+    window.addEventListener('resize', schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      viewport.removeEventListener('scroll', schedule);
+      document.removeEventListener('visibilitychange', schedule);
+      window.removeEventListener('focus', schedule);
+      window.removeEventListener('resize', schedule);
+    };
+  }, [firstSequence, loading, onReadThrough, readEnabled, readThrough, virtualList.parentRef, virtualList.virtualItems]);
 
   useEffect(() => () => {
     if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
@@ -168,6 +221,7 @@ export function MessageList({
               {showDay && (
                 <Divider className={styles.dayDivider!}><Typography variant="caption">{formatDay(value.createdAt)}</Typography></Divider>
               )}
+              <Box data-read-sequence={savedMessage?.sequence}>
               <MessageItem
                 value={value}
                 savedMessage={savedMessage}
@@ -187,6 +241,8 @@ export function MessageList({
                 onJumpToMessage={(replyTo) => void jumpToMessage(replyTo)}
                 onTogglePin={onTogglePin}
                 onForward={onForward}
+                onEdit={onEdit}
+                onDelete={onDelete}
               >
                   <Box className={styles.meta}>
                     <Typography variant="caption" className={styles.time!}>{formatMessageTime(value.createdAt)}</Typography>
@@ -199,9 +255,16 @@ export function MessageList({
                       </Tooltip>
                     )}
                     {kind === 'pending' && (
-                      <Button size="small" color={value.status === 'failed' ? 'error' : 'inherit'} onClick={() => value.status === 'failed' && onRetry(value.clientMessageId)} className={styles.retry!}>
-                        {value.status === 'failed' ? 'Повторить' : 'Отправка…'}
-                      </Button>
+                      <>
+                        <Button size="small" color={value.status === 'failed' ? 'error' : 'inherit'} onClick={() => value.status === 'failed' && onRetry(value.clientMessageId)} className={styles.retry!}>
+                          {value.status === 'failed' ? 'Повторить' : value.status === 'queued' ? 'В очереди' : 'Отправка…'}
+                        </Button>
+                        {value.status !== 'sending' && (
+                          <Button size="small" color="inherit" onClick={() => onDiscard(value.clientMessageId)}>
+                            Убрать из очереди
+                          </Button>
+                        )}
+                      </>
                     )}
                     {receipt && (
                       <Tooltip title={readReceiptLabel(receipt)} arrow>
@@ -218,6 +281,7 @@ export function MessageList({
                     )}
                   </Box>
               </MessageItem>
+              </Box>
             </MeasuredRow>
           );
           })}
@@ -228,6 +292,7 @@ export function MessageList({
           <Button size="small" disabled={loadingNewer} onClick={onLoadNewer}>
             {loadingNewer ? 'Загрузка…' : 'Загрузить следующие сообщения'}
           </Button>
+          <Button size="small" onClick={onLatest}>К последним сообщениям</Button>
         </Box>
       )}
     </Box>

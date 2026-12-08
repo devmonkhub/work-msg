@@ -7,10 +7,11 @@ export function mergeMessages(current: Message[], incoming: Message[]): Message[
   const byClientId = new Map<string, string>();
 
   for (const message of [...current, ...incoming]) {
-    const previousId = byClientId.get(message.clientMessageId);
+    const key = `${message.senderId}:${message.clientMessageId}`;
+    const previousId = byClientId.get(key);
     if (previousId && previousId !== message.id) byId.delete(previousId);
     byId.set(message.id, message);
-    byClientId.set(message.clientMessageId, message.id);
+    byClientId.set(key, message.id);
   }
 
   return [...byId.values()].sort((left, right) => left.sequence - right.sequence);

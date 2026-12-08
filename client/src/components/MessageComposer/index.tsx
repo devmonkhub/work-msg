@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Close, Reply, Send } from '@mui/icons-material';
 import { Box, IconButton, TextField, Typography } from '@mui/material';
 
@@ -7,20 +7,40 @@ import { MESSAGE_MAX_LENGTH } from '@config/index';
 import styles from './index.module.scss';
 
 type MessageComposerProps = {
-  disabled: boolean;
+  draftKey: string;
   replyTo: Message | null;
   onCancelReply: () => void;
-  onSend: (body: string) => void;
+  onSend: (body: string) => Promise<boolean>;
 };
 
-export function MessageComposer({ disabled, replyTo, onCancelReply, onSend }: MessageComposerProps) {
-  const [body, setBody] = useState('');
+export function MessageComposer({ draftKey, replyTo, onCancelReply, onSend }: MessageComposerProps) {
+  const [body, setBody] = useState(() => {
+    try { return localStorage.getItem(draftKey) ?? ''; } catch { return ''; }
+  });
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
-  const send = () => {
+  const updateBody = (value: string) => {
+    setBody(value);
+    try {
+      if (value) localStorage.setItem(draftKey, value);
+      else localStorage.removeItem(draftKey);
+    } catch {
+      // The form still holds the text if browser storage is unavailable.
+    }
+  };
+
+  const send = async () => {
     const cleanBody = body.trim();
-    if (!cleanBody || disabled) return;
-    onSend(cleanBody);
-    setBody('');
+    if (!cleanBody || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      if (await onSend(cleanBody)) updateBody('');
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   };
 
   return (
@@ -41,18 +61,18 @@ export function MessageComposer({ disabled, replyTo, onCancelReply, onSend }: Me
           multiline
           maxRows={6}
           value={body}
-          disabled={disabled}
+          disabled={saving}
           placeholder={replyTo ? 'Написать ответ…' : 'Написать сообщение…'}
           inputProps={{ maxLength: MESSAGE_MAX_LENGTH }}
-          onChange={(event) => setBody(event.target.value)}
+          onChange={(event) => updateBody(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey) {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
-              send();
+              void send();
             }
           }}
         />
-        <IconButton color="primary" disabled={disabled || !body.trim()} onClick={send} aria-label="Отправить сообщение">
+        <IconButton color="primary" disabled={saving || !body.trim()} onClick={() => void send()} aria-label="Отправить сообщение">
           <Send />
         </IconButton>
       </Box>

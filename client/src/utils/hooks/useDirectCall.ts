@@ -142,6 +142,7 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
         (timeoutError: Error | null, result?: CallAck) => {
           if (generation !== generationRef.current) return;
           if (timeoutError || !result?.ok) {
+            if (timeoutError && socket.connected) socket.emit('call:end', { callId });
             setNotice(result && !result.ok ? result.error.message : 'Сервер не ответил на запрос звонка');
             cleanup();
             return;
@@ -178,10 +179,11 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
       await connection.setLocalDescription(answer);
       if (generation !== generationRef.current || !socket.connected) return;
       updateSession({ ...current, status: 'connecting' });
-      socket.emit('call:answer', { callId: current.callId, answer }, (result: CallAck) => {
+      socket.timeout(8000).emit('call:answer', { callId: current.callId, answer }, (timeoutError: Error | null, result?: CallAck) => {
         if (generation !== generationRef.current) return;
-        if (!result.ok) {
-          setNotice(result.error.message);
+        if (timeoutError || !result?.ok) {
+          if (timeoutError && socket.connected) socket.emit('call:end', { callId: current.callId });
+          setNotice(result && !result.ok ? result.error.message : 'Сервер не подтвердил ответ на звонок');
           cleanup();
         }
       });
@@ -264,6 +266,7 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
         'peer-offline': 'Собеседник отключился',
         'no-answer': 'На звонок не ответили',
         'answered-elsewhere': 'Звонок принят в другой вкладке',
+        rejected: 'Звонок отклонён в другой вкладке',
       };
       setNotice(notices[reason] ?? 'Звонок завершён');
       cleanup();

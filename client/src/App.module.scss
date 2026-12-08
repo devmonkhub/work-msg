@@ -3,3 +3,7 @@
   min-height: 100vh;
   place-items: center;
 }
+
+.signIn {
+  width: min(100% - 32px, 360px);
+}

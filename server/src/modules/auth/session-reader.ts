@@ -3,10 +3,10 @@ import type { IncomingMessage } from 'node:http';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
 import { errors } from '../../shared/errors/errors.js';
-import type { UserRepository } from '../users/user.repository.js';
+import type { Session, SessionRepository } from './session.repository.js';
 import { SESSION_COOKIE } from './auth.constants.js';
 
-function requireSignedUserId(
+function requireSignedToken(
   signedCookie: string | undefined,
   unsignCookie: (value: string) => { valid: boolean; value: string | null }
 ): string {
@@ -16,20 +16,16 @@ function requireSignedUserId(
   return value;
 }
 
-export function userIdFromHttpRequest(request: FastifyRequest, users: UserRepository): string {
-  const userId = requireSignedUserId(request.cookies[SESSION_COOKIE], (value) => request.unsignCookie(value));
-  users.requireActive(userId);
-  return userId;
+export function sessionFromHttpRequest(request: FastifyRequest, sessions: SessionRepository): Session {
+  return sessions.fromToken(requireSignedToken(request.cookies[SESSION_COOKIE], (value) => request.unsignCookie(value)));
 }
 
-export function userIdFromSocketRequest(
+export function sessionFromSocketRequest(
   app: FastifyInstance,
   request: IncomingMessage,
-  users: UserRepository
-): string {
+  sessions: SessionRepository
+): Session {
   const cookies = app.parseCookie(request.headers.cookie ?? '');
-  const userId = requireSignedUserId(cookies[SESSION_COOKIE], (value) => app.unsignCookie(value));
-  users.requireActive(userId);
-  return userId;
+  return sessions.fromToken(requireSignedToken(cookies[SESSION_COOKIE], (value) => app.unsignCookie(value)));
 }
 
