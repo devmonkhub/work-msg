@@ -47,6 +47,7 @@ type MessageListProps = {
   canLoadNewer: boolean;
   onLoadOlder: () => void;
   onLoadNewer: () => void;
+  onLoadUnread?: () => void;
   onRetry: (clientMessageId: string) => void;
   onDiscard: (clientMessageId: string) => void;
   onReply: (message: Message) => void;
@@ -78,6 +79,7 @@ export function MessageList({
   canLoadNewer,
   onLoadOlder,
   onLoadNewer,
+  onLoadUnread,
   onRetry,
   onDiscard,
   onReply,
@@ -188,11 +190,14 @@ export function MessageList({
 
   return (
     <Box className={styles.listShell}>
-      {canLoadOlder && (
+      {(canLoadOlder || onLoadUnread) && (
         <Box className={styles.loadOlder}>
-          <Button size="small" disabled={loadingOlder} onClick={onLoadOlder}>
+          {onLoadUnread && <Button size="small" disabled={loadingOlder || loadingNewer} onClick={onLoadUnread}>
+            К первому непрочитанному
+          </Button>}
+          {canLoadOlder && <Button size="small" disabled={loadingOlder || loadingNewer} onClick={onLoadOlder}>
             {loadingOlder ? 'Загрузка…' : 'Загрузить предыдущие сообщения'}
-          </Button>
+          </Button>}
         </Box>
       )}
       <Box ref={virtualList.parentRef} className={styles.list} onScroll={virtualList.onScroll}>

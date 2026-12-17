@@ -1,9 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import * as oidc from 'openid-client';
+import type { Server as SocketServer } from 'socket.io';
 import { z } from 'zod';
 import type { AppConfig } from '../../config.js';
 import type { UserRepository } from '../users/user.repository.js';
 import { SESSION_COOKIE } from './auth.constants.js';
+import { registerKeycloakLogout } from './keycloak-logout.js';
 import { sessionLifetimeSeconds, type SessionRepository } from './session.repository.js';
 
 const flowCookie = '__Secure-ems_oidc';
@@ -18,17 +20,20 @@ const flowSchema = z.object({
 const identitySchema = z.object({
   iss: z.string(),
   sub: z.string().min(1),
+  iat: z.number().int(),
+  sid: z.string().min(1).optional(),
   preferred_username: z.string().trim().min(1).max(200),
   name: z.string().trim().min(1).max(200).optional(),
   groups: z.array(z.string()),
 });
 
-export function registerKeycloakRoutes(
+export async function registerKeycloakRoutes(
   app: FastifyInstance,
   config: AppConfig,
   users: UserRepository,
-  sessions: SessionRepository
-): void {
+  sessions: SessionRepository,
+  io: SocketServer
+): Promise<void> {
   const keycloak = config.keycloak;
   if (!keycloak) return;
 
@@ -84,7 +89,10 @@ export function registerKeycloakRoutes(
       if (!identity.groups.includes(keycloak.allowedGroup)) throw new Error('Missing messenger group');
       const user = users.resolveExternalIdentity(identity.iss, identity.sub, identity.preferred_username,
         identity.name ?? identity.preferred_username);
-      void reply.setCookie(SESSION_COOKIE, sessions.create(user.id), {
+      const session = sessions.create(user.id, {
+        issuer: identity.iss, subject: identity.sub, issuedAt: identity.iat, ...(identity.sid ? { sid: identity.sid } : {}),
+      });
+      void reply.setCookie(SESSION_COOKIE, session, {
         path: '/', httpOnly: true, secure: true, sameSite: 'lax', signed: true, maxAge: sessionLifetimeSeconds,
       });
       return reply.redirect(flow.chat ? `/?chat=${flow.chat}` : '/');
@@ -93,4 +101,5 @@ export function registerKeycloakRoutes(
       return reply.redirect('/?login=failed');
     }
   });
+  await registerKeycloakLogout(app, keycloak.clientId, discover, sessions, io);
 }

@@ -2,10 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, open, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { SqliteDatabase } from '../../database/database.types.js';
 import { errors } from '../../shared/errors/errors.js';
+import { AppError } from '../../shared/errors/app-error.js';
+import type { SessionRepository } from '../auth/session.repository.js';
 import { uuidSchema, idParamsSchema } from '../../shared/validation/common-schemas.js';
 import type { MessageRepository } from './message.repository.js';
 import type { MessageService } from './message.service.js';
@@ -20,12 +22,39 @@ export async function registerAttachmentRoutes(
   directory: string,
   repository: MessageRepository,
   messages: MessageService,
-  messageMaxLength: number
+  messageMaxLength: number,
+  sessions: SessionRepository
 ) {
+  const activeUploads = new WeakSet<FastifyRequest>();
+  const savingUploads = new WeakSet<FastifyRequest>();
+  const maxConcurrentUploads = 2;
+  let uploadCount = 0;
+  const releaseUpload = (request: FastifyRequest) => {
+    if (activeUploads.delete(request)) uploadCount -= 1;
+  };
+  const reserveUpload = async (request: FastifyRequest, reply: FastifyReply) => {
+    if (uploadCount >= maxConcurrentUploads) {
+      void reply.header('Retry-After', '5');
+      throw new AppError('UPLOAD_BUSY', 'Сервер уже загружает файлы. Повторите отправку чуть позже.', 503, true);
+    }
+    uploadCount += 1;
+    activeUploads.add(request);
+    reply.raw.once('close', () => {
+      if (!savingUploads.has(request)) releaseUpload(request);
+    });
+  };
+  const uploadHooks = {
+    onRequest: reserveUpload,
+    onResponse: (request: FastifyRequest, _reply: FastifyReply, done: () => void) => {
+      releaseUpload(request);
+      done();
+    },
+  };
   const persist = async (
     conversationId: string,
     userId: string,
-    command: ReturnType<typeof readAttachmentBatch>
+    command: ReturnType<typeof readAttachmentBatch>,
+    sessionId: string
   ) => {
     const { files, caption, clientMessageId, replyToMessageId } = command;
     if (caption.length > messageMaxLength) throw errors.validation(`Подпись не должна превышать ${messageMaxLength} символов`);
@@ -51,6 +80,7 @@ export async function registerAttachmentRoutes(
         }
       }
       const result = database.transaction(() => {
+        sessions.require(sessionId);
         const body = caption || parts[0]!.name;
         const saved = repository.append(userId, conversationId, clientMessageId, body, replyToMessageId, undefined, 'text', true);
         if (saved.deduplicated) {
@@ -83,22 +113,34 @@ export async function registerAttachmentRoutes(
     }
   };
 
+  const persistUpload = async (
+    request: FastifyRequest, conversationId: string, command: ReturnType<typeof readAttachmentBatch>
+  ) => {
+    savingUploads.add(request);
+    try {
+      return await persist(conversationId, request.currentUserId, command, request.currentSessionId);
+    } finally {
+      savingUploads.delete(request);
+      releaseUpload(request);
+    }
+  };
+
   await app.register((routes, _options, done) => {
     routes.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: attachmentRequestLimit },
       (_request, body, next) => next(null, body));
 
-    routes.post('/api/v1/conversations/:id/attachments', { bodyLimit: attachmentLimit }, async (request, reply) => {
+    routes.post('/api/v1/conversations/:id/attachments', { bodyLimit: attachmentLimit, ...uploadHooks }, async (request, reply) => {
       const { id } = idParamsSchema.parse(request.params);
       const { name, clientMessageId } = uploadQuery.parse(request.query);
       if (!Buffer.isBuffer(request.body) || !request.body.length) throw errors.validation('Файл пуст');
-      const result = await persist(id, request.currentUserId, { clientMessageId, caption: '', files: [{ name, data: request.body }] });
+      const result = await persistUpload(request, id, { clientMessageId, caption: '', files: [{ name, data: request.body }] });
       return reply.code(result.deduplicated ? 200 : 201).send({ message: result.message });
     });
 
-    routes.post('/api/v1/conversations/:id/attachment-batch', { bodyLimit: attachmentRequestLimit }, async (request, reply) => {
+    routes.post('/api/v1/conversations/:id/attachment-batch', { bodyLimit: attachmentRequestLimit, ...uploadHooks }, async (request, reply) => {
       const { id } = idParamsSchema.parse(request.params);
       if (!Buffer.isBuffer(request.body)) throw errors.validation('Файлы не получены');
-      const result = await persist(id, request.currentUserId, readAttachmentBatch(request.body));
+      const result = await persistUpload(request, id, readAttachmentBatch(request.body));
       return reply.code(result.deduplicated ? 200 : 201).send({ message: result.message });
     });
 

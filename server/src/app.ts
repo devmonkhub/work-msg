@@ -88,11 +88,13 @@ export async function buildApp(config: AppConfig): Promise<BuiltApp> {
   registerErrorHandler(app);
   registerHealthRoutes(app, database);
   registerAuthRoutes(app, config, userRepository, userService, sessions, io);
-  registerKeycloakRoutes(app, config, userRepository, sessions);
+  await registerKeycloakRoutes(app, config, userRepository, sessions, io);
   registerUserRoutes(app, userService);
   registerConversationRoutes(app, conversationService);
   registerMessageRoutes(app, messageService);
-  await registerAttachmentRoutes(app, database, config.attachmentDirectory, messageRepository, messageService, config.messageMaxLength);
+  await registerAttachmentRoutes(
+    app, database, config.attachmentDirectory, messageRepository, messageService, config.messageMaxLength, sessions
+  );
   registerSocketHandlers(app, io, userRepository, conversationRepository, messageService, groupCalls, sessions);
 
   app.addHook('preClose', async () => {

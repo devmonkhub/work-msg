@@ -161,6 +161,10 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
     focusRequestRef.current += 1;
     setFocusMessage({ id: message.id, sequence: message.sequence, requestId: focusRequestRef.current });
   };
+  const activeConversation = messenger.selectedConversation;
+  const firstSequence = messenger.messages[0]?.sequence;
+  const showUnreadJump = activeConversation && firstSequence !== undefined
+    && activeConversation.unreadCount > 0 && firstSequence > activeConversation.lastReadSequence + 1;
 
   return (
     <Box className={styles.workspace}>
@@ -334,6 +338,11 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
                   canLoadNewer={messenger.hasNewer}
                   onLoadOlder={() => void messenger.loadOlder()}
                   onLoadNewer={() => void messenger.loadNewer()}
+                  {...(showUnreadJump && activeConversation ? {
+                    onLoadUnread: () => void messenger.loadUnread(activeConversation).then((message) => {
+                      if (message) focusFoundMessage(message);
+                    }),
+                  } : {})}
                   onRetry={(id) => void messenger.retryMessage(id)}
                   onDiscard={(id) => void messenger.discardMessage(id)}
                   onReply={setReplyingTo}

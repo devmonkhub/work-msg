@@ -75,6 +75,33 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('messenger fault scenarios', () => {
+  it('keeps realtime edits and updated quotes over a delayed initial history page', async () => {
+    const { result } = renderHook(() => useMessenger(user));
+    await settle();
+    const page = deferred<Message[]>();
+    mock.load.mockReturnValueOnce(page.promise);
+    act(() => { void result.current.selectConversation(conversation('A')); });
+    const original = message(1);
+    const quote = { id: original.id, sequence: original.sequence, senderDisplayName: user.displayName, body: original.body };
+    const updated = { ...original, body: 'Edited', editedAt: '2026-12-17T00:00:00Z' };
+    act(() => mock.handlers.get('message:updated')?.(updated));
+    await act(async () => { page.resolve([original, { ...message(2), replyTo: quote }]); await page.promise; });
+    expect(result.current.messages).toEqual([updated, { ...message(2), replyTo: { ...quote, body: updated.body } }]);
+  });
+
+  it('loads the page after the read cursor when the first unread is outside the visible history', async () => {
+    const { result } = renderHook(() => useMessenger(user));
+    await settle();
+    const chat = { ...conversation('A'), lastReadSequence: 4, lastSequence: 100, unreadCount: 96 };
+    mock.load.mockResolvedValueOnce([message(100)]);
+    await act(() => result.current.selectConversation(chat));
+    mock.load.mockResolvedValueOnce(Array.from({ length: 51 }, (_, index) => message(index + 5)));
+    await act(async () => { expect(await result.current.loadUnread(chat)).toEqual(message(5)); });
+    expect(mock.load).toHaveBeenLastCalledWith({ id: 'A', after: 4, limit: 51 });
+    expect(result.current.messages.at(-1)?.sequence).toBe(54);
+    expect(result.current.hasNewer).toBe(true);
+  });
+
   it('recovers after a second-page HTTP failure without reconnecting the socket or duplicating messages', async () => {
     const { result } = renderHook(() => useMessenger(user));
     await settle();

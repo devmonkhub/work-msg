@@ -65,6 +65,7 @@ export function useMessenger(currentUser: User) {
   const discardingRef = useRef(new Set<string>());
   const readRequestsRef = useRef(new Map<string, number>());
   const confirmedReadsRef = useRef(new Map<string, number>());
+  const historyUpdatesRef = useRef(new Set<{ conversationId: string; updates: Map<string, Message> }>());
 
   const selectedConversation = useMemo(
     () => conversations.find(({ id }) => id === selectedId) ?? null,
@@ -90,8 +91,26 @@ export function useMessenger(currentUser: User) {
     setMessages([]);
   }, []);
 
+  const fetchHistory = useCallback(async (query: Parameters<typeof getMessages>[0]) => {
+    const request = { conversationId: query.id, updates: new Map<string, Message>() };
+    historyUpdatesRef.current.add(request);
+    try {
+      const page = await getMessages(query).unwrap();
+      return page.map((loaded) => {
+        const message = request.updates.get(loaded.id) ?? loaded;
+        const reply = message.replyTo && request.updates.get(message.replyTo.id);
+        return reply ? { ...message, replyTo: { ...message.replyTo!, body: reply.body } } : message;
+      });
+    } finally {
+      historyUpdatesRef.current.delete(request);
+    }
+  }, [getMessages]);
+
   const applyMessageUpdate = useCallback((message: Message) => {
     if (message.conversationId !== selectedIdRef.current) return;
+    for (const request of historyUpdatesRef.current) {
+      if (request.conversationId === message.conversationId) request.updates.set(message.id, message);
+    }
     if (message.editedAt || message.deletedAt) setSearchRevision((revision) => revision + 1);
     updateMessages((current) => current.map((item) => {
       if (item.id === message.id) return message;
@@ -265,7 +284,7 @@ export function useMessenger(currentUser: User) {
         after: recoveredThrough,
         limit: 100,
         isCurrent: () => isActive() && selectedIdRef.current === conversationId && selectionGenerationRef.current === generation,
-        loadPage: (after, limit) => getMessages({ id: conversationId, after, limit }).unwrap(),
+        loadPage: (after, limit) => fetchHistory({ id: conversationId, after, limit }),
         acceptPage: (page, pageEnd) => {
           recoveredThroughRef.current.set(conversationId, pageEnd);
           if (hasNewerRef.current) return;
@@ -287,7 +306,7 @@ export function useMessenger(currentUser: User) {
         const baseline = new Map(messagesRef.current.map((message) => [message.id, message]));
         let after = first - 1;
         while (after < last) {
-          const page = await getMessages({ id: conversationId, after, limit: 100 }).unwrap();
+          const page = await fetchHistory({ id: conversationId, after, limit: 100 });
           if (!currentSelection()) return false;
           for (const message of page) fresh.set(message.id, message);
           const end = page.at(-1)?.sequence;
@@ -308,7 +327,7 @@ export function useMessenger(currentUser: User) {
       }
       return false;
     }
-  }, [dispatch, getMessages, refetchConversations, updateMessages]);
+  }, [dispatch, fetchHistory, refetchConversations, updateMessages]);
 
   const synchronizeSelected = useCallback((): Promise<boolean> => {
     if (synchronizationRunRef.current) return synchronizationRunRef.current;
@@ -462,7 +481,7 @@ export function useMessenger(currentUser: User) {
     updateHasNewer(false);
     setError(null);
     try {
-      const loaded = await getMessages({ id: conversation.id, limit: 50 }).unwrap();
+      const loaded = await fetchHistory({ id: conversation.id, limit: 50 });
       if (selectedIdRef.current !== conversation.id || selectionGenerationRef.current !== generation) return;
       const merged = limitMessageWindow(mergeMessages(loaded, messagesRef.current), 'newest');
       updateMessages(() => merged.messages);
@@ -483,7 +502,7 @@ export function useMessenger(currentUser: User) {
         setHistoryLoading(false);
       }
     }
-  }, [clearSelectedMessages, getMessages, updateHasNewer, updateMessages]);
+  }, [clearSelectedMessages, fetchHistory, updateHasNewer, updateMessages]);
 
   const loadOlder = useCallback(async () => {
     const conversationId = selectedIdRef.current;
@@ -492,7 +511,7 @@ export function useMessenger(currentUser: User) {
     if (!conversationId || !firstMessage) return;
     setOlderLoading(true);
     try {
-      const older = await getMessages({ id: conversationId, before: firstMessage.sequence, limit: 50 }).unwrap();
+      const older = await fetchHistory({ id: conversationId, before: firstMessage.sequence, limit: 50 });
       if (selectedIdRef.current !== conversationId || selectionGenerationRef.current !== generation) return;
       updateMessages((current) => (
         selectedIdRef.current === conversationId && selectionGenerationRef.current === generation
@@ -513,7 +532,7 @@ export function useMessenger(currentUser: User) {
         setOlderLoading(false);
       }
     }
-  }, [getMessages, updateHasNewer, updateMessages]);
+  }, [fetchHistory, updateHasNewer, updateMessages]);
 
   const loadNewer = useCallback(async () => {
     const conversationId = selectedIdRef.current;
@@ -522,7 +541,7 @@ export function useMessenger(currentUser: User) {
     if (!conversationId || !lastMessage) return;
     setNewerLoading(true);
     try {
-      const newer = await getMessages({ id: conversationId, after: lastMessage.sequence, limit: 50 }).unwrap();
+      const newer = await fetchHistory({ id: conversationId, after: lastMessage.sequence, limit: 50 });
       if (selectedIdRef.current !== conversationId || selectionGenerationRef.current !== generation) return;
       updateMessages((current) => {
         if (selectedIdRef.current !== conversationId || selectionGenerationRef.current !== generation) return current;
@@ -540,7 +559,7 @@ export function useMessenger(currentUser: User) {
         setNewerLoading(false);
       }
     }
-  }, [getMessages, updateHasNewer, updateMessages]);
+  }, [fetchHistory, updateHasNewer, updateMessages]);
 
   const ensureMessage = useCallback(async (messageId: string, sequence: number) => {
     const conversationId = selectedIdRef.current;
@@ -549,8 +568,8 @@ export function useMessenger(currentUser: User) {
 
     try {
       const [before, after] = await Promise.all([
-        getMessages({ id: conversationId, before: sequence + 1, limit: 25 }).unwrap(),
-        getMessages({ id: conversationId, after: sequence, limit: 25 }).unwrap(),
+        fetchHistory({ id: conversationId, before: sequence + 1, limit: 25 }),
+        fetchHistory({ id: conversationId, after: sequence, limit: 25 }),
       ]);
       if (selectedIdRef.current !== conversationId || selectionGenerationRef.current !== generation) return;
       const context = mergeMessages(before, after);
@@ -566,7 +585,32 @@ export function useMessenger(currentUser: User) {
         setError(apiErrorMessage(requestError));
       }
     }
-  }, [getMessages, updateHasNewer, updateMessages]);
+  }, [fetchHistory, updateHasNewer, updateMessages]);
+
+  const loadUnread = useCallback(async (conversation: Conversation) => {
+    const generation = selectionGenerationRef.current;
+    const member = conversation.members.find(({ user }) => user.id === currentUser.id);
+    const after = Math.max(conversation.lastReadSequence, (member?.visibleFromSequence ?? 1) - 1);
+    const local = messagesRef.current.find(({ sequence }) => sequence === after + 1);
+    if (local) return local;
+    setOlderLoading(true);
+    try {
+      const page = await fetchHistory({ id: conversation.id, after, limit: 51 });
+      if (selectedIdRef.current !== conversation.id || selectionGenerationRef.current !== generation) return;
+      const first = page[0];
+      if (!first) return;
+      updateMessages(() => page.slice(0, 50));
+      setHasOlder(first.sequence > (member?.visibleFromSequence ?? 1));
+      updateHasNewer(page.length > 50);
+      return first;
+    } catch (requestError) {
+      if (selectedIdRef.current === conversation.id && selectionGenerationRef.current === generation) {
+        setError(apiErrorMessage(requestError));
+      }
+    } finally {
+      if (selectedIdRef.current === conversation.id && selectionGenerationRef.current === generation) setOlderLoading(false);
+    }
+  }, [currentUser.id, fetchHistory, updateHasNewer, updateMessages]);
 
   const searchConversationMessages = useCallback(async (query: string, before?: number) => {
     const conversationId = selectedIdRef.current;
@@ -738,6 +782,7 @@ export function useMessenger(currentUser: User) {
     selectConversation,
     loadOlder,
     loadNewer,
+    loadUnread,
     ensureMessage,
     searchConversationMessages,
     searchRevision,
