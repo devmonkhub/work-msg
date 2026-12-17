@@ -63,12 +63,14 @@ describe('call media lifecycle (synthetic tracks and peer connections)', () => {
     const stream = { getTracks: () => [audio], getVideoTracks: () => [] };
     const getUserMedia = vi.fn().mockResolvedValue(stream);
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
-    const { result } = renderHook(() => useDirectCall({ socket: io.socket, currentUser: user }));
+    const { result } = renderHook(() => useDirectCall({
+      socket: io.socket, currentUser: user, devices: { microphoneId: 'desk-mic', cameraId: 'desk-camera' },
+    }));
     act(() => io.handlers.get('call:incoming')?.({
       callId: 'incoming', conversationId: conversation.id, mode: 'video', offer: { type: 'offer' }, caller: peer,
     }));
     await act(() => result.current.acceptCall(true));
-    expect(getUserMedia).toHaveBeenCalledWith({ audio: true, video: false });
+    expect(getUserMedia).toHaveBeenCalledWith({ audio: { deviceId: { exact: 'desk-mic' } }, video: false });
     expect(result.current.cameraOff).toBe(true);
     expect(io.raw.emit).toHaveBeenCalledWith('call:answer', expect.objectContaining({ callId: 'incoming' }), expect.any(Function));
   });
@@ -209,9 +211,15 @@ describe('call media lifecycle (synthetic tracks and peer connections)', () => {
   it('releases group media and peers when membership is revoked', async () => {
     const io = transport();
     const tracks = media();
-    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn().mockResolvedValue(tracks.stream) } });
-    const { result } = renderHook(() => useGroupCall({ socket: io.socket, currentUser: user }));
+    const getUserMedia = vi.fn().mockResolvedValue(tracks.stream);
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+    const { result } = renderHook(() => useGroupCall({
+      socket: io.socket, currentUser: user, devices: { microphoneId: 'meeting-mic', cameraId: 'meeting-camera' },
+    }));
     await act(() => result.current.joinCall(group, 'video'));
+    expect(getUserMedia).toHaveBeenCalledWith({
+      audio: { deviceId: { exact: 'meeting-mic' } }, video: { deviceId: { exact: 'meeting-camera' } },
+    });
     expect(result.current.session?.participants).toHaveLength(2);
     expect(io.raw.emit.mock.calls.some(([event]) => event === 'group-call:offer')).toBe(true);
     act(() => io.handlers.get('group-call:access-revoked')?.({ conversationId: group.id }));

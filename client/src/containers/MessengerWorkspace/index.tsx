@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AddComment, ArrowBack, Call, GroupAdd, Link as LinkIcon, Logout, NotificationsNone, NotificationsOffOutlined, PeopleAltOutlined, PushPinOutlined, Search, Videocam } from '@mui/icons-material';
+import { AddComment, ArrowBack, Call, GroupAdd, Link as LinkIcon, Logout, NotificationsNone, NotificationsOffOutlined, PeopleAltOutlined, PushPinOutlined, Search, SettingsVoice, Videocam } from '@mui/icons-material';
 import {
   Alert,
   Box,
@@ -25,6 +25,7 @@ import { UserAvatar } from '@components/UserAvatar';
 import { UserProfilePopover } from '@components/UserProfilePopover';
 import { CreateConversationDialog } from '@containers/CreateConversationDialog';
 import { CallDialog } from '@containers/CallDialog';
+import { CallDevicesDialog } from '@containers/CallDevicesDialog';
 import { GroupMembersDialog } from '@containers/GroupMembersDialog';
 import { GroupCallDialog } from '@containers/GroupCallDialog';
 import { ForwardMessageDialog } from '@containers/ForwardMessageDialog';
@@ -33,6 +34,7 @@ import { PinnedMessagesDialog } from '@containers/PinnedMessagesDialog';
 import { useCreateDirectMutation, useDeleteSessionMutation, useGetPinnedMessagesQuery } from '@services/api/messenger';
 import type { Message, User } from '@/types/messenger';
 import { apiErrorMessage } from '@utils/apiError';
+import { defaultCallDevices } from '@utils/callDevices';
 import { useMessenger } from '@utils/hooks/useMessenger';
 import { useDirectCall } from '@utils/hooks/useDirectCall';
 import { useGroupCall } from '@utils/hooks/useGroupCall';
@@ -44,8 +46,10 @@ type DialogKind = 'direct' | 'group' | null;
 export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser: User; onUserChange: (user: User | null) => void }) {
   const messenger = useMessenger(currentUser);
   const notifications = useChatNotifications(messenger.socket, currentUser.id, messenger.selectedId, messenger.conversations);
-  const call = useDirectCall({ socket: messenger.socket, currentUser });
-  const groupCall = useGroupCall({ socket: messenger.socket, currentUser });
+  const [callDevices, setCallDevices] = useState(defaultCallDevices);
+  const [callDevicesOpen, setCallDevicesOpen] = useState(false);
+  const call = useDirectCall({ socket: messenger.socket, currentUser, devices: callDevices });
+  const groupCall = useGroupCall({ socket: messenger.socket, currentUser, devices: callDevices });
   const [dialogKind, setDialogKind] = useState<DialogKind>(null);
   const [membersOpen, setMembersOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -212,6 +216,8 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
               <ConnectionStatus state={messenger.connection} onRetry={() => void messenger.retrySynchronization()} />
             </Box>
             <IconButton size="small" onClick={() => void handleLogout()} aria-label="Сменить пользователя"><Logout /></IconButton>
+            <IconButton size="small" title="Устройства для звонков" aria-label="Устройства для звонков"
+              onClick={() => setCallDevicesOpen(true)}><SettingsVoice /></IconButton>
           </Box>
         </Box>
       </Paper>
@@ -489,6 +495,8 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
         muted={call.muted}
         cameraOff={call.cameraOff}
         onAccept={(audioOnly) => void call.acceptCall(audioOnly)}
+        onOpenDevices={() => setCallDevicesOpen(true)}
+        notice={call.notice}
         onReject={call.rejectCall}
         onEnd={call.endCall}
         onToggleMute={call.toggleMute}
@@ -506,6 +514,8 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
         onToggleMute={groupCall.toggleMute}
         onToggleCamera={groupCall.toggleCamera}
       />
+      {callDevicesOpen && <CallDevicesDialog devices={callDevices} onChange={setCallDevices}
+        onClose={() => setCallDevicesOpen(false)} />}
       <Snackbar open={Boolean(notifications.notice)} autoHideDuration={5000} onClose={notifications.dismiss}
         message={notifications.notice ? `${notifications.notice.title} · ${notifications.notice.body}` : ''}
         action={<Button color="inherit" onClick={() => {
@@ -516,7 +526,7 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
       <Snackbar open={Boolean(messenger.error)} autoHideDuration={5000} onClose={() => messenger.setError(null)}>
         <Alert severity="error" onClose={() => messenger.setError(null)}>{messenger.error}</Alert>
       </Snackbar>
-      <Snackbar open={Boolean(call.notice)} autoHideDuration={5000} onClose={() => call.setNotice(null)}>
+      <Snackbar open={Boolean(call.notice) && call.session?.status !== 'ringing'} autoHideDuration={5000} onClose={() => call.setNotice(null)}>
         <Alert severity="info" onClose={() => call.setNotice(null)}>{call.notice}</Alert>
       </Snackbar>
       <Snackbar open={Boolean(groupCall.notice)} autoHideDuration={5000} onClose={() => groupCall.setNotice(null)}>

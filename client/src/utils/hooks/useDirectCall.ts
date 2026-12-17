@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Socket } from 'socket.io-client';
 
 import type { CallAck, CallMode, CallSession, Conversation, User } from '@/types/messenger';
+import { callDeviceError, callMediaConstraints, type CallDevices } from '@utils/callDevices';
 
 type IncomingCall = {
   callId: string;
@@ -14,15 +15,12 @@ type IncomingCall = {
 type UseDirectCallOptions = {
   socket: Socket | null;
   currentUser: User;
+  devices?: CallDevices;
 };
 
-const callConstraints = (mode: CallMode): MediaStreamConstraints => ({
-  audio: true,
-  video: mode === 'video',
-});
 const mediaReconnectTimeoutMs = 15_000;
 
-export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
+export function useDirectCall({ socket, currentUser, devices }: UseDirectCallOptions) {
   const [session, setSession] = useState<CallSession | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
@@ -127,7 +125,7 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
 
   const acquireMedia = useCallback(async (mode: CallMode, generation: number) => {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('Браузер не поддерживает доступ к микрофону');
-    const stream = await navigator.mediaDevices.getUserMedia(callConstraints(mode));
+    const stream = await navigator.mediaDevices.getUserMedia(callMediaConstraints(mode, devices));
     if (generation !== generationRef.current || !socket?.connected) {
       stream.getTracks().forEach((track) => track.stop());
       return null;
@@ -135,7 +133,7 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
     localStreamRef.current = stream;
     setLocalStream(stream);
     return stream;
-  }, [socket]);
+  }, [devices, socket]);
 
   const startCall = useCallback(async (conversation: Conversation, mode: CallMode) => {
     if (!socket?.connected || conversation.type !== 'DIRECT' || sessionRef.current) return;
@@ -181,9 +179,9 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
           candidates.forEach((candidate) => socket.emit('call:ice', { callId, candidate }));
         }
       );
-    } catch {
+    } catch (error) {
       if (generation !== generationRef.current) return;
-      setNotice('Не удалось получить доступ к микрофону или камере');
+      setNotice(callDeviceError(error));
       cleanup();
     }
   }, [acquireMedia, cleanup, createConnection, currentUser.id, socket, updateSession]);
@@ -193,6 +191,7 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
     const offer = incomingOfferRef.current;
     if (!socket?.connected || !current || current.direction !== 'incoming' || current.status !== 'ringing' || !offer) return;
     const generation = generationRef.current;
+    setNotice(null);
     updateSession({ ...current, status: 'connecting' });
 
     try {
@@ -218,11 +217,16 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
           cleanup();
         }
       });
-    } catch {
+    } catch (error) {
       if (generation !== generationRef.current) return;
-      socket.emit('call:reject', { callId: current.callId });
-      setNotice('Не удалось получить доступ к микрофону или камере');
-      cleanup();
+      if (localStreamRef.current) {
+        socket.emit('call:reject', { callId: current.callId });
+        cleanup();
+        setNotice('Не удалось установить соединение');
+      } else {
+        updateSession(current);
+        setNotice(callDeviceError(error));
+      }
     }
   }, [acquireMedia, cleanup, createConnection, flushRemoteCandidates, socket, updateSession, waitForMedia]);
 
@@ -261,6 +265,7 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
         return;
       }
       incomingOfferRef.current = incoming.offer;
+      setNotice(null);
       remoteCandidatesRef.current = [];
       updateSession({
         callId: incoming.callId,

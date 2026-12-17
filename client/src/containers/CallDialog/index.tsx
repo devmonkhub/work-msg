@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { CallEnd, Mic, MicOff, Phone, Videocam, VideocamOff } from '@mui/icons-material';
-import { Box, Button, Dialog, IconButton, Typography } from '@mui/material';
+import { Alert, Box, Button, Dialog, IconButton, Typography } from '@mui/material';
 
 import { UserAvatar } from '@components/UserAvatar';
 import type { CallSession } from '@/types/messenger';
@@ -13,6 +13,8 @@ type CallDialogProps = {
   muted: boolean;
   cameraOff: boolean;
   onAccept: (audioOnly?: boolean) => void;
+  onOpenDevices?: () => void;
+  notice?: string | null;
   onReject: () => void;
   onEnd: () => void;
   onToggleMute: () => void;
@@ -38,6 +40,8 @@ export function CallDialog({
   muted,
   cameraOff,
   onAccept,
+  onOpenDevices,
+  notice,
   onReject,
   onEnd,
   onToggleMute,
@@ -90,6 +94,7 @@ export function CallDialog({
           <Box className={styles.identity}>
             <Typography variant="h4" className={styles.name!}>{session.peer.displayName}</Typography>
             <Typography className={styles.status!}>{statusLabel(session, elapsed)}</Typography>
+            {incomingRinging && notice && <Alert severity="warning">{notice}</Alert>}
           </Box>
 
           <Box className={styles.controls}>
@@ -103,6 +108,7 @@ export function CallDialog({
                     Только звук
                   </Button>
                 )}
+                {onOpenDevices && <Button variant="outlined" onClick={onOpenDevices}>Устройства</Button>}
                 <Button variant="contained" color="error" size="large" startIcon={<CallEnd />} onClick={onReject}>
                   Отклонить
                 </Button>

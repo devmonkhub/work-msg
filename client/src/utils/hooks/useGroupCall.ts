@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Socket } from 'socket.io-client';
+import { callDeviceError, callMediaConstraints, type CallDevices } from '@utils/callDevices';
 
 import type {
   CallMode,
@@ -16,15 +17,12 @@ type GroupCallAck =
 type UseGroupCallOptions = {
   socket: Socket | null;
   currentUser: User;
+  devices?: CallDevices;
 };
 
-const mediaConstraints = (mode: CallMode): MediaStreamConstraints => ({
-  audio: true,
-  video: mode === 'video',
-});
 const mediaReconnectTimeoutMs = 15_000;
 
-export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
+export function useGroupCall({ socket, currentUser, devices }: UseGroupCallOptions) {
   const [session, setSession] = useState<GroupCallSession | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<GroupRemoteStream[]>([]);
@@ -148,7 +146,7 @@ export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
     joiningRef.current = true;
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error();
-      const stream = await navigator.mediaDevices.getUserMedia(mediaConstraints(audioOnly ? 'audio' : mode));
+      const stream = await navigator.mediaDevices.getUserMedia(callMediaConstraints(audioOnly ? 'audio' : mode, devices));
       if (generation !== generationRef.current || !socket.connected) {
         stream.getTracks().forEach((track) => track.stop());
         return;
@@ -199,12 +197,12 @@ export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
           }
         }
       );
-    } catch {
+    } catch (error) {
       if (generation !== generationRef.current) return;
-      setNotice('Не удалось получить доступ к микрофону или камере');
+      setNotice(callDeviceError(error));
       cleanup();
     }
-  }, [cleanup, createConnection, currentUser, socket, updateSession]);
+  }, [cleanup, createConnection, currentUser, devices, socket, updateSession]);
 
   const leaveCall = useCallback(() => {
     const current = sessionRef.current;
