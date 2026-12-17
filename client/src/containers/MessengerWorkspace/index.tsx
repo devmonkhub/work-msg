@@ -501,6 +501,7 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
         remoteStreams={groupCall.remoteStreams}
         muted={groupCall.muted}
         cameraOff={groupCall.cameraOff}
+        reconnectingPeers={groupCall.reconnectingPeers}
         onLeave={groupCall.leaveCall}
         onToggleMute={groupCall.toggleMute}
         onToggleCamera={groupCall.toggleCamera}
@@ -528,12 +529,18 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
           : ''}
         action={groupCall.availableCall && messenger.selectedConversation?.id === groupCall.availableCall.conversationId
           ? (
-              <Button
-                color="inherit"
-                onClick={() => void groupCall.joinCall(messenger.selectedConversation!, groupCall.availableCall!.mode)}
-              >
-                Войти
-              </Button>
+              <>
+                <Button color="inherit"
+                  onClick={() => void groupCall.joinCall(messenger.selectedConversation!, groupCall.availableCall!.mode)}>
+                  Войти
+                </Button>
+                {groupCall.availableCall.mode === 'video' && (
+                  <Button color="inherit"
+                    onClick={() => void groupCall.joinCall(messenger.selectedConversation!, 'video', true)}>
+                    Только звук
+                  </Button>
+                )}
+              </>
             )
           : undefined}
       />

@@ -42,6 +42,7 @@ class PeerConnection {
   onconnectionstatechange?: () => void;
   close = vi.fn();
   addTrack = vi.fn();
+  addTransceiver = vi.fn();
   createOffer = vi.fn(() => Promise.resolve({ type: 'offer', sdp: 'synthetic' }));
   createAnswer = vi.fn(() => Promise.resolve({ type: 'answer', sdp: 'synthetic' }));
   setLocalDescription = vi.fn(() => Promise.resolve());
@@ -163,6 +164,46 @@ describe('call media lifecycle (synthetic tracks and peer connections)', () => {
     expect(result.current.session).toBeNull();
     expect(tracks.audio.stop).toHaveBeenCalledOnce();
     expect(tracks.video.stop).toHaveBeenCalledOnce();
+  });
+
+  it('joins a group video call without requesting the camera and keeps incoming video enabled', async () => {
+    const io = transport();
+    const audio = { enabled: true, stop: vi.fn() };
+    const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [audio], getVideoTracks: () => [] });
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+    const { result } = renderHook(() => useGroupCall({ socket: io.socket, currentUser: user }));
+    await act(() => result.current.joinCall(group, 'video', true));
+    expect(getUserMedia).toHaveBeenCalledWith({ audio: true, video: false });
+    expect(result.current.session?.mode).toBe('video');
+    expect(result.current.cameraOff).toBe(true);
+    expect(PeerConnection.instances[0]?.addTransceiver).toHaveBeenCalledWith('video', { direction: 'recvonly' });
+  });
+
+  it('isolates a failed group peer connection while keeping other call participants and local media', async () => {
+    vi.useFakeTimers();
+    const io = transport();
+    const tracks = media();
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+      getUserMedia: vi.fn().mockResolvedValue(tracks.stream),
+    } });
+    const { result } = renderHook(() => useGroupCall({ socket: io.socket, currentUser: user }));
+    await act(() => result.current.joinCall(group, 'video'));
+    const connection = PeerConnection.instances[0]!;
+    const changeState = (state: RTCPeerConnectionState) => act(() => {
+      connection.connectionState = state;
+      connection.onconnectionstatechange?.();
+    });
+    changeState('disconnected');
+    expect(result.current.reconnectingPeers.has(peer.id)).toBe(true);
+    changeState('connected');
+    expect(result.current.reconnectingPeers.has(peer.id)).toBe(false);
+    changeState('disconnected');
+    act(() => { vi.advanceTimersByTime(15_000); });
+    expect(connection.close).toHaveBeenCalledOnce();
+    expect(result.current.session?.participants).toContain(peer);
+    expect(result.current.reconnectingPeers.size).toBe(0);
+    expect(tracks.audio.stop).not.toHaveBeenCalled();
+    expect(io.raw.emit).not.toHaveBeenCalledWith('group-call:leave', expect.anything());
   });
 
   it('releases group media and peers when membership is revoked', async () => {

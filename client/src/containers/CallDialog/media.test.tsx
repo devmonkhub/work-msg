@@ -43,4 +43,15 @@ describe('call media elements', () => {
     expect(document.querySelectorAll('video')).toHaveLength(0);
     expect(document.querySelectorAll('audio')).toHaveLength(1);
   });
+
+  it('plays remote audio in a video group call when that participant joined without a camera', () => {
+    const stream = { getVideoTracks: () => [] } as unknown as MediaStream;
+    render(<GroupCallDialog
+      session={{ conversationId: 'chat', title: 'Group', mode: 'video', participants: [user, peer], startedAt: 0 }}
+      currentUser={user} localStream={null} remoteStreams={[{ user: peer, stream }]}
+      muted={false} cameraOff onLeave={noAction} onToggleMute={noAction} onToggleCamera={noAction}
+    />);
+    expect(document.querySelectorAll('video')).toHaveLength(0);
+    expect(document.querySelector('audio')?.srcObject).toBe(stream);
+  });
 });

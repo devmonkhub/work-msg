@@ -22,6 +22,7 @@ const mediaConstraints = (mode: CallMode): MediaStreamConstraints => ({
   audio: true,
   video: mode === 'video',
 });
+const mediaReconnectTimeoutMs = 15_000;
 
 export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
   const [session, setSession] = useState<GroupCallSession | null>(null);
@@ -29,11 +30,13 @@ export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
   const [remoteStreams, setRemoteStreams] = useState<GroupRemoteStream[]>([]);
   const [muted, setMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
+  const [reconnectingPeers, setReconnectingPeers] = useState<ReadonlySet<string>>(() => new Set());
   const [notice, setNotice] = useState<string | null>(null);
   const [availableCall, setAvailableCall] = useState<{ conversationId: string; mode: CallMode; user: User } | null>(null);
   const sessionRef = useRef<GroupCallSession | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const connectionsRef = useRef(new Map<string, RTCPeerConnection>());
+  const reconnectTimers = useRef(new Map<string, number>());
   const candidatesRef = useRef(new Map<string, RTCIceCandidateInit[]>());
   const generationRef = useRef(0);
   const joiningRef = useRef(false);
@@ -43,23 +46,40 @@ export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
     setSession(value);
   }, []);
 
-  const removePeer = useCallback((userId: string) => {
-    connectionsRef.current.get(userId)?.close();
+  const clearPeerRecovery = useCallback((userId: string) => {
+    const timer = reconnectTimers.current.get(userId);
+    if (timer === undefined) return;
+    window.clearTimeout(timer);
+    reconnectTimers.current.delete(userId);
+    setReconnectingPeers((current) => new Set([...current].filter((id) => id !== userId)));
+  }, []);
+
+  const closePeerMedia = useCallback((userId: string) => {
+    const connection = connectionsRef.current.get(userId);
     connectionsRef.current.delete(userId);
+    connection?.close();
+    clearPeerRecovery(userId);
     candidatesRef.current.delete(userId);
     setRemoteStreams((items) => items.filter(({ user }) => user.id !== userId));
+  }, [clearPeerRecovery]);
+
+  const removePeer = useCallback((userId: string) => {
+    closePeerMedia(userId);
     const current = sessionRef.current;
     if (current) updateSession({
       ...current,
       participants: current.participants.filter((user) => user.id !== userId),
     });
-  }, [updateSession]);
+  }, [closePeerMedia, updateSession]);
 
   const cleanup = useCallback(() => {
     generationRef.current += 1;
     joiningRef.current = false;
-    connectionsRef.current.forEach((connection) => connection.close());
+    const connections = [...connectionsRef.current.values()];
     connectionsRef.current.clear();
+    connections.forEach((connection) => connection.close());
+    reconnectTimers.current.forEach((timer) => window.clearTimeout(timer));
+    reconnectTimers.current.clear();
     candidatesRef.current.clear();
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     localStreamRef.current = null;
@@ -67,6 +87,7 @@ export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
     setRemoteStreams([]);
     setMuted(false);
     setCameraOff(false);
+    setReconnectingPeers(new Set());
     updateSession(null);
   }, [updateSession]);
 
@@ -89,6 +110,7 @@ export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
       }
     };
     connection.ontrack = ({ streams, track }) => {
+      if (connectionsRef.current.get(peer.id) !== connection) return;
       const stream = streams[0] ?? new MediaStream([track]);
       setRemoteStreams((items) => [
         ...items.filter(({ user }) => user.id !== peer.id),
@@ -96,10 +118,23 @@ export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
       ]);
     };
     connection.onconnectionstatechange = () => {
-      if (connection.connectionState === 'failed' || connection.connectionState === 'closed') removePeer(peer.id);
+      if (connectionsRef.current.get(peer.id) !== connection) return;
+      if (connection.connectionState === 'connected') clearPeerRecovery(peer.id);
+      if (connection.connectionState === 'failed' || connection.connectionState === 'closed') {
+        closePeerMedia(peer.id);
+        setNotice(`Потеряна связь с участником ${peer.displayName}`);
+      }
+      if (connection.connectionState === 'disconnected' && !reconnectTimers.current.has(peer.id)) {
+        setReconnectingPeers((current) => new Set([...current, peer.id]));
+        reconnectTimers.current.set(peer.id, window.setTimeout(() => {
+          if (connectionsRef.current.get(peer.id) !== connection) return;
+          closePeerMedia(peer.id);
+          setNotice(`Не удалось восстановить связь с участником ${peer.displayName}`);
+        }, mediaReconnectTimeoutMs));
+      }
     };
     return connection;
-  }, [removePeer, socket]);
+  }, [clearPeerRecovery, closePeerMedia, socket]);
 
   const flushCandidates = useCallback(async (userId: string, connection: RTCPeerConnection) => {
     const candidates = candidatesRef.current.get(userId) ?? [];
@@ -107,19 +142,20 @@ export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
     for (const candidate of candidates) await connection.addIceCandidate(candidate);
   }, []);
 
-  const joinCall = useCallback(async (conversation: Conversation, mode: CallMode) => {
+  const joinCall = useCallback(async (conversation: Conversation, mode: CallMode, audioOnly = false) => {
     if (!socket?.connected || conversation.type !== 'GROUP' || sessionRef.current || joiningRef.current) return;
     const generation = generationRef.current;
     joiningRef.current = true;
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error();
-      const stream = await navigator.mediaDevices.getUserMedia(mediaConstraints(mode));
+      const stream = await navigator.mediaDevices.getUserMedia(mediaConstraints(audioOnly ? 'audio' : mode));
       if (generation !== generationRef.current || !socket.connected) {
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
       localStreamRef.current = stream;
       setLocalStream(stream);
+      setCameraOff(mode === 'video' && audioOnly);
       socket.timeout(8000).emit(
         'group-call:join',
         { conversationId: conversation.id, mode },
@@ -144,6 +180,7 @@ export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
           try {
             for (const peer of result.participants) {
               const connection = createConnection(conversation.id, peer);
+              if (result.mode === 'video' && audioOnly) connection.addTransceiver('video', { direction: 'recvonly' });
               const offer = await connection.createOffer();
               if (generation !== generationRef.current) return;
               await connection.setLocalDescription(offer);
@@ -210,15 +247,21 @@ export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
       if (!current || current.conversationId !== conversationId) return;
       updateSession({ ...current, participants: [...current.participants.filter(({ id }) => id !== fromUser.id), fromUser] });
       const connection = createConnection(conversationId, fromUser);
-      await connection.setRemoteDescription(description);
-      await flushCandidates(fromUser.id, connection);
-      const answer = await connection.createAnswer();
-      await connection.setLocalDescription(answer);
-      socket.emit('group-call:answer', {
-        conversationId,
-        targetUserId: fromUser.id,
-        description: answer,
-      });
+      const isCurrent = () => connectionsRef.current.get(fromUser.id) === connection;
+      try {
+        await connection.setRemoteDescription(description);
+        if (!isCurrent()) return;
+        await flushCandidates(fromUser.id, connection);
+        const answer = await connection.createAnswer();
+        if (!isCurrent()) return;
+        await connection.setLocalDescription(answer);
+        if (!isCurrent()) return;
+        socket.emit('group-call:answer', { conversationId, targetUserId: fromUser.id, description: answer });
+      } catch {
+        if (!isCurrent()) return;
+        closePeerMedia(fromUser.id);
+        setNotice('Не удалось подключить медиа участника');
+      }
     };
     const onAnswer = async ({ conversationId, fromUserId, description }: {
       conversationId: string;
@@ -228,8 +271,15 @@ export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
       if (sessionRef.current?.conversationId !== conversationId) return;
       const connection = connectionsRef.current.get(fromUserId);
       if (!connection) return;
-      await connection.setRemoteDescription(description);
-      await flushCandidates(fromUserId, connection);
+      try {
+        await connection.setRemoteDescription(description);
+        if (connectionsRef.current.get(fromUserId) !== connection) return;
+        await flushCandidates(fromUserId, connection);
+      } catch {
+        if (connectionsRef.current.get(fromUserId) !== connection) return;
+        closePeerMedia(fromUserId);
+        setNotice('Не удалось подключить медиа участника');
+      }
     };
     const onIce = async ({ conversationId, fromUserId, candidate }: {
       conversationId: string;
@@ -274,7 +324,7 @@ export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
       socket.off('group-call:access-revoked', onAccessRevoked);
       socket.off('disconnect', onDisconnect);
     };
-  }, [cleanup, createConnection, flushCandidates, removePeer, socket, updateSession]);
+  }, [cleanup, closePeerMedia, createConnection, flushCandidates, removePeer, socket, updateSession]);
 
   useEffect(() => () => cleanup(), [cleanup]);
 
@@ -284,6 +334,7 @@ export function useGroupCall({ socket, currentUser }: UseGroupCallOptions) {
     remoteStreams,
     muted,
     cameraOff,
+    reconnectingPeers,
     notice,
     setNotice,
     availableCall,

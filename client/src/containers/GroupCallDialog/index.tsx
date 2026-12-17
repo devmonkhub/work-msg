@@ -17,20 +17,21 @@ type VideoTileProps = {
 function VideoTile({ user, stream, video, muted = false, label }: VideoTileProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const showsVideo = video && Boolean(stream) && (stream?.getVideoTracks?.().length ?? 1) > 0;
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.srcObject = stream;
     if (audioRef.current) audioRef.current.srcObject = stream;
-  }, [stream]);
+  }, [stream, showsVideo]);
 
   return (
     <Box className={styles.tile}>
-      {video && stream ? (
+      {showsVideo ? (
         <video ref={videoRef} autoPlay playsInline muted={muted} className={styles.video} />
       ) : (
         <UserAvatar user={user} size={88} />
       )}
-      {!muted && !video && <audio ref={audioRef} autoPlay />}
+      {!muted && !showsVideo && <audio ref={audioRef} autoPlay />}
       <Typography className={styles.participantName!}>{label ?? user.displayName}</Typography>
     </Box>
   );
@@ -43,6 +44,7 @@ type GroupCallDialogProps = {
   remoteStreams: GroupRemoteStream[];
   muted: boolean;
   cameraOff: boolean;
+  reconnectingPeers?: ReadonlySet<string>;
   onLeave: () => void;
   onToggleMute: () => void;
   onToggleCamera: () => void;
@@ -55,6 +57,7 @@ export function GroupCallDialog({
   remoteStreams,
   muted,
   cameraOff,
+  reconnectingPeers,
   onLeave,
   onToggleMute,
   onToggleCamera,
@@ -86,6 +89,7 @@ export function GroupCallDialog({
               user={user}
               stream={remoteByUserId.get(user.id) ?? null}
               video={session.mode === 'video'}
+              {...(reconnectingPeers?.has(user.id) ? { label: `${user.displayName} · Восстановление связи…` } : {})}
             />
           ))}
         </Box>
@@ -93,7 +97,7 @@ export function GroupCallDialog({
           <IconButton className={styles.controlButton!} onClick={onToggleMute} aria-label={muted ? 'Включить микрофон' : 'Выключить микрофон'}>
             {muted ? <MicOff /> : <Mic />}
           </IconButton>
-          {session.mode === 'video' && (
+          {session.mode === 'video' && Boolean(localStream?.getVideoTracks?.().length) && (
             <IconButton className={styles.controlButton!} onClick={onToggleCamera} aria-label={cameraOff ? 'Включить камеру' : 'Выключить камеру'}>
               {cameraOff ? <VideocamOff /> : <Videocam />}
             </IconButton>
