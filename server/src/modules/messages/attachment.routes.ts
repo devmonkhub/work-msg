@@ -23,7 +23,8 @@ export async function registerAttachmentRoutes(
   repository: MessageRepository,
   messages: MessageService,
   messageMaxLength: number,
-  sessions: SessionRepository
+  sessions: SessionRepository,
+  createDirectory: boolean
 ) {
   const activeUploads = new WeakSet<FastifyRequest>();
   const savingUploads = new WeakSet<FastifyRequest>();
@@ -67,7 +68,7 @@ export async function registerAttachmentRoutes(
     const createdPaths: string[] = [];
     let committed = false;
     try {
-      await mkdir(directory, { recursive: true });
+      if (createDirectory) await mkdir(directory, { recursive: true });
       for (const part of parts) {
         const path = join(directory, part.key);
         const file = await open(path, 'wx', 0o600);

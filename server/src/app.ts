@@ -86,14 +86,15 @@ export async function buildApp(config: AppConfig): Promise<BuiltApp> {
 
   registerAuthHooks(app, config, sessions);
   registerErrorHandler(app);
-  registerHealthRoutes(app, database);
+  registerHealthRoutes(app, database, config.attachmentDirectory, config.nodeEnv !== 'production');
   registerAuthRoutes(app, config, userRepository, userService, sessions, io);
   await registerKeycloakRoutes(app, config, userRepository, sessions, io);
   registerUserRoutes(app, userService);
   registerConversationRoutes(app, conversationService);
   registerMessageRoutes(app, messageService);
   await registerAttachmentRoutes(
-    app, database, config.attachmentDirectory, messageRepository, messageService, config.messageMaxLength, sessions
+    app, database, config.attachmentDirectory, messageRepository, messageService, config.messageMaxLength, sessions,
+    config.nodeEnv !== 'production'
   );
   registerSocketHandlers(app, io, userRepository, conversationRepository, messageService, groupCalls, sessions);
 
