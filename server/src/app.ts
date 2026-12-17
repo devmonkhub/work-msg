@@ -67,8 +67,13 @@ export async function buildApp(config: AppConfig): Promise<BuiltApp> {
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
   });
 
-  const database = openDatabase(config.databasePath);
-  migrateDatabase(database);
+  const database = openDatabase(config.databasePath, { fileMustExist: config.nodeEnv === 'production' });
+  try {
+    migrateDatabase(database);
+  } catch (error) {
+    database.close();
+    throw error;
+  }
 
   const userRepository = new UserRepository(database);
   const sessions = new SessionRepository(database, userRepository);

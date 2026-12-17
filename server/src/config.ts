@@ -1,4 +1,4 @@
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { loadEnvFile } from 'node:process';
 
@@ -14,7 +14,7 @@ const schema = z.object({
   HOST: z.string().default('127.0.0.1'),
   PORT: z.coerce.number().int().positive().default(4100),
   CLIENT_ORIGIN: z.string().url().default('http://localhost:3000'),
-  DATABASE_PATH: z.string().default('./data/ems-messenger.sqlite'),
+  DATABASE_PATH: z.string().min(1).default('./data/ems-messenger.sqlite'),
   ATTACHMENT_DIRECTORY: z.string().min(1).default('./data/attachments'),
   DEV_AUTH_ENABLED: z.enum(['true', 'false']).default('true'),
   SESSION_SECRET: z.string().min(32).default(developmentSecret),
@@ -45,6 +45,10 @@ export function loadConfig(overrides: ConfigInput = {}) {
     (!keycloak || [developmentSecret, exampleSecret].includes(env.SESSION_SECRET)
       || env.DATABASE_PATH === ':memory:')) {
     throw new Error('Production requires Keycloak, an HTTPS client origin, a dedicated session secret and a persistent database');
+  }
+  if (env.NODE_ENV === 'production' &&
+    (!isAbsolute(env.DATABASE_PATH) || !isAbsolute(env.ATTACHMENT_DIRECTORY))) {
+    throw new Error('Production requires absolute DATABASE_PATH and ATTACHMENT_DIRECTORY paths');
   }
   return {
     nodeEnv: env.NODE_ENV,
