@@ -133,6 +133,12 @@ export function registerSocketHandlers(
         if (conversation.type !== 'DIRECT') throw errors.validation('Звонки пока доступны только в личных диалогах');
         const peer = conversation.members.find(({ user }) => user.id !== userId)?.user;
         if (!peer) throw errors.notFound('Собеседник не найден');
+        users.requireActive(peer.id);
+        const existing = calls.find(callId);
+        if (existing?.callerSocketId === socket.id && existing.conversationId === conversationId && existing.mode === mode) {
+          acknowledge(acknowledgement, { ok: true });
+          return;
+        }
         if (!presence.isOnline(peer.id)) throw errors.conflict('Пользователь не в сети');
         if (groupCalls.hasUser(userId)) throw errors.conflict('Сначала завершите групповой звонок');
         if (groupCalls.hasUser(peer.id)) throw errors.conflict('Пользователь участвует в групповом звонке');
@@ -337,7 +343,8 @@ export function registerSocketHandlers(
       if (call) {
         clearRingingTimeout(call.id);
         publishCallSummary(call, callEndReason(call, userId, true));
-        io.to(`user:${calls.peerId(call, userId)}`).emit('call:ended', { callId: call.id, reason: 'peer-offline' });
+        io.to(`user:${call.callerId}`).to(`user:${call.calleeId}`)
+          .emit('call:ended', { callId: call.id, reason: 'peer-offline' });
       }
       if (presence.disconnect(userId)) {
         io.emit('presence:updated', { userId, online: false });

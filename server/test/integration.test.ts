@@ -753,6 +753,12 @@ describe('messenger server integration', () => {
     );
     await expect(started).resolves.toMatchObject({ ok: true });
     await expect(incoming).resolves.toMatchObject({ callId, mode: 'audio', caller: { id: alexey.user.id } });
+    const noDuplicate = noSocketEvent(mariaSocket, 'call:incoming');
+    const replay = await alexeySocket.timeout(1000).emitWithAck('call:start', {
+      callId, conversationId: conversation.id, mode: 'audio', offer: { type: 'offer', sdp: 'test-offer' },
+    }) as unknown;
+    expect(replay).toMatchObject({ ok: true });
+    await expect(noDuplicate).resolves.toBe(true);
 
     const answered = new Promise<{ callId: string; answer: { type: string; sdp: string } }>((resolve) =>
       alexeySocket.once('call:answered', resolve)

@@ -488,7 +488,7 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
         remoteStream={call.remoteStream}
         muted={call.muted}
         cameraOff={call.cameraOff}
-        onAccept={() => void call.acceptCall()}
+        onAccept={(audioOnly) => void call.acceptCall(audioOnly)}
         onReject={call.rejectCall}
         onEnd={call.endCall}
         onToggleMute={call.toggleMute}

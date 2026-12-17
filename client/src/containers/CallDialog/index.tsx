@@ -12,7 +12,7 @@ type CallDialogProps = {
   remoteStream: MediaStream | null;
   muted: boolean;
   cameraOff: boolean;
-  onAccept: () => void;
+  onAccept: (audioOnly?: boolean) => void;
   onReject: () => void;
   onEnd: () => void;
   onToggleMute: () => void;
@@ -26,6 +26,7 @@ const statusLabel = (session: CallSession, elapsed: number) => {
     return `${minutes}:${seconds}`;
   }
   if (session.status === 'connecting') return 'Соединение…';
+  if (session.status === 'reconnecting') return 'Восстановление связи…';
   if (session.direction === 'incoming') return 'Входящий звонок';
   return 'Вызов…';
 };
@@ -76,7 +77,7 @@ export function CallDialog({
         {session.mode === 'video' && !incomingRinging ? (
           <>
             <video ref={remoteVideoRef} autoPlay playsInline className={styles.remoteVideo} />
-            <video ref={localVideoRef} autoPlay playsInline muted className={styles.localVideo} />
+            <video ref={localVideoRef} autoPlay playsInline muted hidden={cameraOff} className={styles.localVideo} />
           </>
         ) : (
           <Box className={styles.audioStage}>
@@ -94,9 +95,14 @@ export function CallDialog({
           <Box className={styles.controls}>
             {incomingRinging ? (
               <>
-                <Button variant="contained" color="success" size="large" startIcon={<Phone />} onClick={onAccept}>
+                <Button variant="contained" color="success" size="large" startIcon={<Phone />} onClick={() => onAccept()}>
                   Ответить
                 </Button>
+                {session.mode === 'video' && (
+                  <Button variant="outlined" size="large" onClick={() => onAccept(true)}>
+                    Только звук
+                  </Button>
+                )}
                 <Button variant="contained" color="error" size="large" startIcon={<CallEnd />} onClick={onReject}>
                   Отклонить
                 </Button>
@@ -106,7 +112,7 @@ export function CallDialog({
                 <IconButton className={styles.controlButton!} onClick={onToggleMute} aria-label={muted ? 'Включить микрофон' : 'Выключить микрофон'}>
                   {muted ? <MicOff /> : <Mic />}
                 </IconButton>
-                {session.mode === 'video' && (
+                {session.mode === 'video' && Boolean(localStream?.getVideoTracks?.().length) && (
                   <IconButton className={styles.controlButton!} onClick={onToggleCamera} aria-label={cameraOff ? 'Включить камеру' : 'Выключить камеру'}>
                     {cameraOff ? <VideocamOff /> : <Videocam />}
                   </IconButton>

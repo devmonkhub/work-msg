@@ -5,7 +5,7 @@ export type ConnectionState = 'connecting' | 'online' | 'offline' | 'synchronizi
 export type PendingStatus = 'queued' | 'sending' | 'failed';
 export type CallMode = 'audio' | 'video';
 export type CallDirection = 'incoming' | 'outgoing';
-export type CallStatus = 'ringing' | 'connecting' | 'active';
+export type CallStatus = 'ringing' | 'connecting' | 'active' | 'reconnecting';
 
 export interface User {
   id: string;

@@ -38,6 +38,8 @@ function media() {
 }
 class PeerConnection {
   static instances: PeerConnection[] = [];
+  connectionState: RTCPeerConnectionState = 'new';
+  onconnectionstatechange?: () => void;
   close = vi.fn();
   addTrack = vi.fn();
   createOffer = vi.fn(() => Promise.resolve({ type: 'offer', sdp: 'synthetic' }));
@@ -51,9 +53,70 @@ beforeEach(() => {
   PeerConnection.instances = [];
   vi.stubGlobal('RTCPeerConnection', PeerConnection);
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('call media lifecycle (synthetic tracks and peer connections)', () => {
+  it('accepts a video invitation using only the microphone', async () => {
+    const io = transport();
+    const audio = { enabled: true, stop: vi.fn() };
+    const stream = { getTracks: () => [audio], getVideoTracks: () => [] };
+    const getUserMedia = vi.fn().mockResolvedValue(stream);
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+    const { result } = renderHook(() => useDirectCall({ socket: io.socket, currentUser: user }));
+    act(() => io.handlers.get('call:incoming')?.({
+      callId: 'incoming', conversationId: conversation.id, mode: 'video', offer: { type: 'offer' }, caller: peer,
+    }));
+    await act(() => result.current.acceptCall(true));
+    expect(getUserMedia).toHaveBeenCalledWith({ audio: true, video: false });
+    expect(result.current.cameraOff).toBe(true);
+    expect(io.raw.emit).toHaveBeenCalledWith('call:answer', expect.objectContaining({ callId: 'incoming' }), expect.any(Function));
+  });
+
+  it('preserves the call start time when WebRTC reconnects', async () => {
+    const io = transport();
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+      getUserMedia: vi.fn().mockResolvedValue(media().stream),
+    } });
+    const { result } = renderHook(() => useDirectCall({ socket: io.socket, currentUser: user }));
+    await act(() => result.current.startCall(conversation, 'audio'));
+    const connection = PeerConnection.instances[0]!;
+    const changeState = (state: RTCPeerConnectionState) => act(() => {
+      connection.connectionState = state;
+      connection.onconnectionstatechange?.();
+    });
+    changeState('connected');
+    const startedAt = result.current.session?.startedAt;
+    expect(startedAt).toEqual(expect.any(Number));
+    changeState('disconnected');
+    expect(result.current.session?.status).toBe('reconnecting');
+    changeState('connected');
+    expect(result.current.session).toMatchObject({ status: 'active', startedAt });
+  });
+
+  it('ends a call and releases devices when media cannot recover', async () => {
+    vi.useFakeTimers();
+    const io = transport();
+    const tracks = media();
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+      getUserMedia: vi.fn().mockResolvedValue(tracks.stream),
+    } });
+    const { result } = renderHook(() => useDirectCall({ socket: io.socket, currentUser: user }));
+    await act(() => result.current.startCall(conversation, 'video'));
+    const callId = result.current.session?.callId;
+    const connection = PeerConnection.instances[0]!;
+    act(() => {
+      connection.connectionState = 'connected';
+      connection.onconnectionstatechange?.();
+      connection.connectionState = 'disconnected';
+      connection.onconnectionstatechange?.();
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(io.raw.emit).toHaveBeenCalledWith('call:end', { callId });
+    expect(result.current.session).toBeNull();
+    expect(tracks.audio.stop).toHaveBeenCalledOnce();
+    expect(tracks.video.stop).toHaveBeenCalledOnce();
+  });
+
   it('starts direct video signaling and releases tracks and peers on disconnect', async () => {
     const io = transport();
     const tracks = media();

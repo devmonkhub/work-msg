@@ -20,6 +20,7 @@ const callConstraints = (mode: CallMode): MediaStreamConstraints => ({
   audio: true,
   video: mode === 'video',
 });
+const mediaReconnectTimeoutMs = 15_000;
 
 export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
   const [session, setSession] = useState<CallSession | null>(null);
@@ -36,6 +37,12 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
   const localCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const signalingReadyRef = useRef(false);
   const generationRef = useRef(0);
+  const reconnectTimerRef = useRef<number | null>(null);
+
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
+    reconnectTimerRef.current = null;
+  }, []);
 
   const updateSession = useCallback((value: CallSession | null) => {
     sessionRef.current = value;
@@ -44,8 +51,10 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
 
   const cleanup = useCallback(() => {
     generationRef.current += 1;
-    peerConnectionRef.current?.close();
+    clearReconnectTimer();
+    const connection = peerConnectionRef.current;
     peerConnectionRef.current = null;
+    connection?.close();
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     localStreamRef.current = null;
     incomingOfferRef.current = null;
@@ -57,13 +66,23 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
     setMuted(false);
     setCameraOff(false);
     updateSession(null);
-  }, [updateSession]);
+  }, [clearReconnectTimer, updateSession]);
 
   const flushRemoteCandidates = useCallback(async (connection: RTCPeerConnection) => {
     const candidates = remoteCandidatesRef.current;
     remoteCandidatesRef.current = [];
     for (const candidate of candidates) await connection.addIceCandidate(candidate);
   }, []);
+
+  const waitForMedia = useCallback((connection: RTCPeerConnection, callId: string, failure: string) => {
+    clearReconnectTimer();
+    reconnectTimerRef.current = window.setTimeout(() => {
+      if (peerConnectionRef.current !== connection || sessionRef.current?.callId !== callId) return;
+      socket?.emit('call:end', { callId });
+      cleanup();
+      setNotice(failure);
+    }, mediaReconnectTimeoutMs);
+  }, [cleanup, clearReconnectTimer, socket]);
 
   const createConnection = useCallback((callId: string) => {
     const connection = new RTCPeerConnection();
@@ -80,10 +99,19 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
       setRemoteStream(stream);
     };
     connection.onconnectionstatechange = () => {
+      if (peerConnectionRef.current !== connection) return;
       if (connection.connectionState === 'connected') {
+        clearReconnectTimer();
         const current = sessionRef.current;
         if (current?.callId === callId) {
-          updateSession({ ...current, status: 'active', startedAt: Date.now() });
+          updateSession({ ...current, status: 'active', startedAt: current.startedAt ?? Date.now() });
+        }
+      }
+      if (connection.connectionState === 'disconnected') {
+        const current = sessionRef.current;
+        if (current?.callId === callId && current.status === 'active') {
+          updateSession({ ...current, status: 'reconnecting' });
+          waitForMedia(connection, callId, 'Не удалось восстановить связь');
         }
       }
       if (connection.connectionState === 'failed') {
@@ -95,7 +123,7 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
     };
 
     return connection;
-  }, [cleanup, socket, updateSession]);
+  }, [cleanup, clearReconnectTimer, socket, updateSession, waitForMedia]);
 
   const acquireMedia = useCallback(async (mode: CallMode, generation: number) => {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('Браузер не поддерживает доступ к микрофону');
@@ -160,7 +188,7 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
     }
   }, [acquireMedia, cleanup, createConnection, currentUser.id, socket, updateSession]);
 
-  const acceptCall = useCallback(async () => {
+  const acceptCall = useCallback(async (audioOnly = false) => {
     const current = sessionRef.current;
     const offer = incomingOfferRef.current;
     if (!socket?.connected || !current || current.direction !== 'incoming' || current.status !== 'ringing' || !offer) return;
@@ -168,8 +196,9 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
     updateSession({ ...current, status: 'connecting' });
 
     try {
-      const stream = await acquireMedia(current.mode, generation);
+      const stream = await acquireMedia(audioOnly ? 'audio' : current.mode, generation);
       if (!stream) return;
+      setCameraOff(current.mode === 'video' && stream.getVideoTracks().length === 0);
       const connection = createConnection(current.callId);
       stream.getTracks().forEach((track) => connection.addTrack(track, stream));
       await connection.setRemoteDescription(offer);
@@ -178,7 +207,9 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
       const answer = await connection.createAnswer();
       await connection.setLocalDescription(answer);
       if (generation !== generationRef.current || !socket.connected) return;
-      updateSession({ ...current, status: 'connecting' });
+      if (connection.connectionState !== 'connected') {
+        waitForMedia(connection, current.callId, 'Не удалось установить соединение');
+      }
       socket.timeout(8000).emit('call:answer', { callId: current.callId, answer }, (timeoutError: Error | null, result?: CallAck) => {
         if (generation !== generationRef.current) return;
         if (timeoutError || !result?.ok) {
@@ -193,7 +224,7 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
       setNotice('Не удалось получить доступ к микрофону или камере');
       cleanup();
     }
-  }, [acquireMedia, cleanup, createConnection, flushRemoteCandidates, socket, updateSession]);
+  }, [acquireMedia, cleanup, createConnection, flushRemoteCandidates, socket, updateSession, waitForMedia]);
 
   const rejectCall = useCallback(() => {
     const current = sessionRef.current;
@@ -245,9 +276,20 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
       const current = sessionRef.current;
       const connection = peerConnectionRef.current;
       if (current?.callId !== callId || !connection) return;
-      await connection.setRemoteDescription(answer);
-      await flushRemoteCandidates(connection);
-      updateSession({ ...current, status: 'connecting' });
+      if (current.status === 'ringing') updateSession({ ...current, status: 'connecting' });
+      if (connection.connectionState !== 'connected') {
+        waitForMedia(connection, callId, 'Не удалось установить соединение');
+      }
+      try {
+        await connection.setRemoteDescription(answer);
+        if (peerConnectionRef.current !== connection) return;
+        await flushRemoteCandidates(connection);
+      } catch {
+        if (peerConnectionRef.current !== connection) return;
+        socket.emit('call:end', { callId });
+        cleanup();
+        setNotice('Не удалось установить соединение');
+      }
     };
     const onIce = async ({ callId, candidate }: { callId: string; candidate: RTCIceCandidateInit }) => {
       if (sessionRef.current?.callId !== callId) return;
@@ -291,7 +333,7 @@ export function useDirectCall({ socket, currentUser }: UseDirectCallOptions) {
       socket.off('call:ended', onEnded);
       socket.off('disconnect', onDisconnect);
     };
-  }, [cleanup, flushRemoteCandidates, socket, updateSession]);
+  }, [cleanup, flushRemoteCandidates, socket, updateSession, waitForMedia]);
 
   useEffect(() => () => cleanup(), [cleanup]);
 

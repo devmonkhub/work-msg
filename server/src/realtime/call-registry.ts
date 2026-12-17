@@ -21,6 +21,10 @@ export class CallRegistry {
   private readonly callIdByUser = new Map<string, string>();
   private readonly callIdBySocket = new Map<string, string>();
 
+  find(callId: string): ActiveCall | undefined {
+    return this.calls.get(callId);
+  }
+
   start(call: Omit<ActiveCall, 'status' | 'createdAt' | 'answeredAt' | 'calleeSocketId'>): ActiveCall {
     if (this.calls.has(call.id)) throw errors.conflict('Звонок уже существует');
     if (this.callIdByUser.has(call.callerId)) throw errors.conflict('Вы уже участвуете в звонке');
