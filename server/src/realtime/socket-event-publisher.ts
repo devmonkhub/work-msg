@@ -38,11 +38,12 @@ export function createSocketEventPublisher(
     membershipRemoved(conversationId, userId) {
       const userRoom = `user:${userId}`;
       const groupCall = groupCalls.leave(conversationId, userId);
+      io.in(userRoom).socketsLeave(`conversation:${conversationId}`);
       if (groupCall) {
         io.to(userRoom).emit('group-call:access-revoked', { conversationId });
         io.to(`conversation:${conversationId}`).emit('group-call:user-left', { conversationId, userId });
+        io.to(`conversation:${conversationId}`).emit('group-call:status', groupCalls.status(conversationId));
       }
-      io.in(userRoom).socketsLeave(`conversation:${conversationId}`);
       io.to(userRoom).emit('membership:updated', { conversationId, active: false });
     },
     readChanged(conversationId, userId, sequence) {

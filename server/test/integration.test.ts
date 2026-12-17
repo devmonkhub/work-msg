@@ -879,6 +879,8 @@ describe('messenger server integration', () => {
       alexeySocket.emit('group-call:join', { conversationId: conversation.id, mode: 'video' }, resolve)
     );
     await expect(alexeyJoin).resolves.toMatchObject({ ok: true, participants: [] });
+    const status: unknown = await mariaSocket.timeout(1000).emitWithAck('group-call:get-status', { conversationId: conversation.id });
+    expect(status).toMatchObject({ ok: true, conversationId: conversation.id, call: { mode: 'video', participantCount: 1 } });
 
     const memberJoined = new Promise<{ user: UserDto }>((resolve) =>
       alexeySocket.once('group-call:user-joined', resolve)
@@ -910,6 +912,9 @@ describe('messenger server integration', () => {
       mariaSocket.emit('group-call:leave', { conversationId: conversation.id }, resolve)
     );
     await expect(left).resolves.toEqual({ conversationId: conversation.id, userId: maria.user.id });
+    const ended = new Promise<unknown>((resolve) => mariaSocket.once('group-call:status', resolve));
+    await alexeySocket.timeout(1000).emitWithAck('group-call:leave', { conversationId: conversation.id });
+    await expect(ended).resolves.toEqual({ conversationId: conversation.id, call: null });
     clients.forEach((client) => client.close());
   });
 

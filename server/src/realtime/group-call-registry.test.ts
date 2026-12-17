@@ -3,6 +3,18 @@ import { describe, expect, it } from 'vitest';
 import { GroupCallRegistry } from './group-call-registry.js';
 
 describe('GroupCallRegistry', () => {
+  it('updates the count and refuses to join a call that already ended', () => {
+    const registry = new GroupCallRegistry();
+    const { call } = registry.join('conversation', 'alice', 'socket-a', 'video');
+    registry.join('conversation', 'bob', 'socket-b', 'video', call.id);
+    registry.leave('conversation', 'alice');
+    expect(registry.status('conversation').call).toEqual({ id: call.id, mode: 'video', participantCount: 1 });
+    registry.leave('conversation', 'bob');
+    expect(registry.status('conversation').call).toBeNull();
+    expect(() => registry.join('conversation', 'bob', 'socket-b', 'video', call.id)).toThrow('уже завершился');
+    expect(registry.status('conversation').call).toBeNull();
+    expect(registry.join('conversation', 'alice', 'socket-a', 'video').call.id).not.toBe(call.id);
+  });
   it('joins participants and removes the empty call', () => {
     const registry = new GroupCallRegistry();
     expect(registry.join('conversation', 'alice', 'socket-a', 'video').existingParticipantIds).toEqual([]);

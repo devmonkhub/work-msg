@@ -181,3 +181,12 @@
     display: none;
   }
 }
+.groupCallBanner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 16px;
+  background-color: #edf3fd;
+  border-bottom: 1px solid #dfe5ef;
+}

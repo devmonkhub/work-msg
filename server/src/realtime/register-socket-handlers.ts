@@ -81,7 +81,6 @@ export function registerSocketHandlers(
     await socket.join(conversations.activeIdsForUser(userId).map((id) => `conversation:${id}`));
     const becameOnline = presence.connect(userId);
     app.log.info({ socketId: socket.id, userId }, 'socket connected');
-    socket.emit('connection:ready', { userId });
     socket.emit('presence:snapshot', { userIds: presence.onlineUserIds() });
     if (becameOnline) io.emit('presence:updated', { userId, online: true });
 
@@ -238,14 +237,24 @@ export function registerSocketHandlers(
       }
     });
 
+    socket.on('group-call:get-status', (payload: unknown, acknowledgement: unknown) => {
+      try {
+        const { conversationId } = groupCallLeaveSchema.parse(payload);
+        conversations.requireMember(conversationId, userId);
+        acknowledge(acknowledgement, { ok: true, ...groupCalls.status(conversationId) });
+      } catch (error) {
+        acknowledge(acknowledgement, toSocketFailure(error));
+      }
+    });
+
     socket.on('group-call:join', (payload: unknown, acknowledgement: unknown) => {
       try {
-        const { conversationId, mode } = groupCallJoinSchema.parse(payload);
+        const { conversationId, mode, expectedCallId } = groupCallJoinSchema.parse(payload);
         const conversation = conversations.getById(conversationId, userId);
         if (conversation.type !== 'GROUP') throw errors.validation('Групповой звонок доступен только в беседе');
         if (calls.hasUser(userId)) throw errors.conflict('Сначала завершите личный звонок');
 
-        const { existingParticipantIds } = groupCalls.join(conversationId, userId, socket.id, mode);
+        const { existingParticipantIds } = groupCalls.join(conversationId, userId, socket.id, mode, expectedCallId);
         const activeMembers = new Map(conversation.members
           .filter(({ user }) => user.status === 'ACTIVE')
           .map(({ user }) => [user.id, user]));
@@ -258,6 +267,7 @@ export function registerSocketHandlers(
           mode,
           user: users.requireActive(userId),
         });
+        io.to(`conversation:${conversationId}`).emit('group-call:status', groupCalls.status(conversationId));
         acknowledge(acknowledgement, {
           ok: true,
           mode,
@@ -324,6 +334,7 @@ export function registerSocketHandlers(
         groupCalls.requireParticipant(conversationId, userId, socket.id);
         groupCalls.leave(conversationId, userId);
         socket.to(`conversation:${conversationId}`).emit('group-call:user-left', { conversationId, userId });
+        io.to(`conversation:${conversationId}`).emit('group-call:status', groupCalls.status(conversationId));
         acknowledge(acknowledgement, { ok: true });
       } catch (error) {
         acknowledge(acknowledgement, toSocketFailure(error));
@@ -338,6 +349,8 @@ export function registerSocketHandlers(
           conversationId: groupCallParticipant.call.conversationId,
           userId: groupCallParticipant.userId,
         });
+        const { conversationId } = groupCallParticipant.call;
+        io.to(`conversation:${conversationId}`).emit('group-call:status', groupCalls.status(conversationId));
       }
       const call = calls.endForSocket(socket.id);
       if (call) {
@@ -354,5 +367,6 @@ export function registerSocketHandlers(
     socket.on('error', (error) => {
       app.log.warn({ socketId: socket.id, userId, err: error }, 'socket error');
     });
+    socket.emit('connection:ready', { userId });
   });
 }

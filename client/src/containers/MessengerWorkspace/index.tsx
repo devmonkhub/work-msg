@@ -49,7 +49,11 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
   const [callDevices, setCallDevices] = useState(defaultCallDevices);
   const [callDevicesOpen, setCallDevicesOpen] = useState(false);
   const call = useDirectCall({ socket: messenger.socket, currentUser, devices: callDevices });
-  const groupCall = useGroupCall({ socket: messenger.socket, currentUser, devices: callDevices });
+  const selectedGroup = messenger.selectedConversation?.type === 'GROUP' ? messenger.selectedConversation : null;
+  const groupCall = useGroupCall({
+    socket: messenger.socket, currentUser, devices: callDevices, selectedGroupId: selectedGroup?.id,
+  });
+  const activeGroupCall = groupCall.availableCall;
   const [dialogKind, setDialogKind] = useState<DialogKind>(null);
   const [membersOpen, setMembersOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -305,7 +309,7 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
                   </IconButton>
                   </Box>
                 )}
-                {messenger.selectedConversation.type === 'GROUP' && (
+                {selectedGroup && !activeGroupCall && (
                   <Box className={styles.callActions}>
                     <IconButton
                       color="primary"
@@ -327,6 +331,24 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
                 )}
               </Box>
             </Box>
+            {selectedGroup && activeGroupCall && !groupCall.session && (
+              <Box className={styles.groupCallBanner}>
+                <Typography variant="body2">
+                  {activeGroupCall.mode === 'video' ? 'Групповой видеозвонок' : 'Групповой аудиозвонок'}
+                  {' · '}{activeGroupCall.participantCount}
+                </Typography>
+                <Button size="small" variant="contained" disabled={groupCallDisabled}
+                  onClick={() => void groupCall.joinCall(selectedGroup, activeGroupCall.mode, false, activeGroupCall.id)}>
+                  Войти
+                </Button>
+                {activeGroupCall.mode === 'video' && (
+                  <Button size="small" disabled={groupCallDisabled}
+                    onClick={() => void groupCall.joinCall(selectedGroup, 'video', true, activeGroupCall.id)}>
+                    Только звук
+                  </Button>
+                )}
+              </Box>
+            )}
             <Box className={styles.conversationShell}>
               <Box className={styles.chatColumn}>
                 <MessageList
@@ -532,28 +554,6 @@ export function MessengerWorkspace({ currentUser, onUserChange }: { currentUser:
       <Snackbar open={Boolean(groupCall.notice)} autoHideDuration={5000} onClose={() => groupCall.setNotice(null)}>
         <Alert severity="info" onClose={() => groupCall.setNotice(null)}>{groupCall.notice}</Alert>
       </Snackbar>
-      <Snackbar
-        open={Boolean(groupCall.availableCall && !groupCall.session)}
-        message={groupCall.availableCall
-          ? `${groupCall.availableCall.user.displayName} начал(а) групповой ${groupCall.availableCall.mode === 'video' ? 'видеозвонок' : 'аудиозвонок'}`
-          : ''}
-        action={groupCall.availableCall && messenger.selectedConversation?.id === groupCall.availableCall.conversationId
-          ? (
-              <>
-                <Button color="inherit"
-                  onClick={() => void groupCall.joinCall(messenger.selectedConversation!, groupCall.availableCall!.mode)}>
-                  Войти
-                </Button>
-                {groupCall.availableCall.mode === 'video' && (
-                  <Button color="inherit"
-                    onClick={() => void groupCall.joinCall(messenger.selectedConversation!, 'video', true)}>
-                    Только звук
-                  </Button>
-                )}
-              </>
-            )
-          : undefined}
-      />
     </Box>
   );
 }

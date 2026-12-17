@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { errors } from '../shared/errors/errors.js';
 import type { CallMode } from './call-registry.js';
 
 export interface GroupCall {
+  id: string;
   conversationId: string;
   mode: CallMode;
   participantIds: Set<string>;
@@ -13,13 +15,22 @@ export class GroupCallRegistry {
   private readonly calls = new Map<string, GroupCall>();
   private readonly conversationIdByUser = new Map<string, string>();
 
-  join(conversationId: string, userId: string, socketId: string, mode: CallMode): { call: GroupCall; existingParticipantIds: string[] } {
+  status(conversationId: string) {
+    const call = this.calls.get(conversationId);
+    return {
+      conversationId,
+      call: call ? { id: call.id, mode: call.mode, participantCount: call.participantIds.size } : null,
+    };
+  }
+
+  join(conversationId: string, userId: string, socketId: string, mode: CallMode, expectedCallId?: string): { call: GroupCall; existingParticipantIds: string[] } {
     const activeConversationId = this.conversationIdByUser.get(userId);
     if (activeConversationId && activeConversationId !== conversationId) throw errors.conflict('Вы уже участвуете в другом звонке');
 
     let call = this.calls.get(conversationId);
+    if (expectedCallId && call?.id !== expectedCallId) throw errors.conflict('Этот групповой звонок уже завершился');
     if (!call) {
-      call = { conversationId, mode, participantIds: new Set(), socketIdByUser: new Map(), createdAt: Date.now() };
+      call = { id: randomUUID(), conversationId, mode, participantIds: new Set(), socketIdByUser: new Map(), createdAt: Date.now() };
       this.calls.set(conversationId, call);
     }
     if (call.mode !== mode) throw errors.conflict(`В группе уже идёт ${call.mode === 'video' ? 'видеозвонок' : 'аудиозвонок'}`);

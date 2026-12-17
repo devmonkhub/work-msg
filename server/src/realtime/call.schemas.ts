@@ -36,6 +36,7 @@ export const callIceSchema = z.object({
 export const groupCallJoinSchema = z.object({
   conversationId: uuidSchema,
   mode: z.enum(['audio', 'video']),
+  expectedCallId: uuidSchema.optional(),
 });
 
 export const groupCallRelaySchema = z.object({

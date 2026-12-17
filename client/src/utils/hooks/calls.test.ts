@@ -57,6 +57,22 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('call media lifecycle (synthetic tracks and peer connections)', () => {
+  it('loads the active group call on open and ignores an older status after the call ends', () => {
+    const io = transport();
+    const requests: Array<(error: null, status: unknown) => void> = [];
+    io.raw.emit.mockImplementation((event: string, ...args: unknown[]) => {
+      if (event === 'group-call:get-status') requests.push(args[1] as typeof requests[number]);
+    });
+    const call = { id: 'ongoing', mode: 'video', participantCount: 2 };
+    const { result } = renderHook(() => useGroupCall({ socket: io.socket, currentUser: user, selectedGroupId: group.id }));
+    expect(io.raw.emit).toHaveBeenCalledWith('group-call:get-status', { conversationId: group.id }, expect.any(Function));
+    act(() => requests[0]?.(null, { ok: true, conversationId: group.id, call }));
+    expect(result.current.availableCall).toEqual(call);
+    act(() => io.handlers.get('connection:ready')?.());
+    act(() => io.handlers.get('group-call:status')?.({ conversationId: group.id, call: null }));
+    act(() => requests[1]?.(null, { ok: true, conversationId: group.id, call }));
+    expect(result.current.availableCall).toBeNull();
+  });
   it('accepts a video invitation using only the microphone', async () => {
     const io = transport();
     const audio = { enabled: true, stop: vi.fn() };

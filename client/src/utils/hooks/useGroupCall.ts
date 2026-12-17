@@ -18,11 +18,13 @@ type UseGroupCallOptions = {
   socket: Socket | null;
   currentUser: User;
   devices?: CallDevices;
+  selectedGroupId?: string | undefined;
 };
 
+type GroupCallStatus = { conversationId: string; call: { id: string; mode: CallMode; participantCount: number } | null };
 const mediaReconnectTimeoutMs = 15_000;
 
-export function useGroupCall({ socket, currentUser, devices }: UseGroupCallOptions) {
+export function useGroupCall({ socket, currentUser, devices, selectedGroupId }: UseGroupCallOptions) {
   const [session, setSession] = useState<GroupCallSession | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<GroupRemoteStream[]>([]);
@@ -30,7 +32,7 @@ export function useGroupCall({ socket, currentUser, devices }: UseGroupCallOptio
   const [cameraOff, setCameraOff] = useState(false);
   const [reconnectingPeers, setReconnectingPeers] = useState<ReadonlySet<string>>(() => new Set());
   const [notice, setNotice] = useState<string | null>(null);
-  const [availableCall, setAvailableCall] = useState<{ conversationId: string; mode: CallMode; user: User } | null>(null);
+  const [callStatus, setCallStatus] = useState<GroupCallStatus | null>(null);
   const sessionRef = useRef<GroupCallSession | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const connectionsRef = useRef(new Map<string, RTCPeerConnection>());
@@ -140,7 +142,7 @@ export function useGroupCall({ socket, currentUser, devices }: UseGroupCallOptio
     for (const candidate of candidates) await connection.addIceCandidate(candidate);
   }, []);
 
-  const joinCall = useCallback(async (conversation: Conversation, mode: CallMode, audioOnly = false) => {
+  const joinCall = useCallback(async (conversation: Conversation, mode: CallMode, audioOnly = false, expectedCallId?: string) => {
     if (!socket?.connected || conversation.type !== 'GROUP' || sessionRef.current || joiningRef.current) return;
     const generation = generationRef.current;
     joiningRef.current = true;
@@ -156,7 +158,7 @@ export function useGroupCall({ socket, currentUser, devices }: UseGroupCallOptio
       setCameraOff(mode === 'video' && audioOnly);
       socket.timeout(8000).emit(
         'group-call:join',
-        { conversationId: conversation.id, mode },
+        { conversationId: conversation.id, mode, ...(expectedCallId ? { expectedCallId } : {}) },
         async (timeoutError: Error | null, result?: GroupCallAck) => {
           if (generation !== generationRef.current || !socket.connected) return;
           joiningRef.current = false;
@@ -173,7 +175,6 @@ export function useGroupCall({ socket, currentUser, devices }: UseGroupCallOptio
             participants: [currentUser, ...result.participants],
             startedAt: Date.now(),
           };
-          setAvailableCall(null);
           updateSession(nextSession);
           try {
             for (const peer of result.participants) {
@@ -229,11 +230,10 @@ export function useGroupCall({ socket, currentUser, devices }: UseGroupCallOptio
 
     const onJoined = ({ conversationId, mode, user }: { conversationId: string; mode: CallMode; user: User }) => {
       const current = sessionRef.current;
-      if (!current) {
-        setAvailableCall({ conversationId, mode, user });
-        return;
+      if (!current && conversationId !== selectedGroupId) {
+        setNotice(`${user.displayName} · групповой ${mode === 'video' ? 'видеозвонок' : 'аудиозвонок'}`);
       }
-      if (current.conversationId !== conversationId) return;
+      if (current?.conversationId !== conversationId) return;
       updateSession({ ...current, participants: [...current.participants.filter(({ id }) => id !== user.id), user] });
     };
     const onOffer = async ({ conversationId, fromUser, description }: {
@@ -291,14 +291,12 @@ export function useGroupCall({ socket, currentUser, devices }: UseGroupCallOptio
     };
     const onLeft = ({ conversationId, userId }: { conversationId: string; userId: string }) => {
       if (sessionRef.current?.conversationId === conversationId) removePeer(userId);
-      setAvailableCall((value) => value?.conversationId === conversationId && value.user.id === userId ? null : value);
     };
     const onAccessRevoked = ({ conversationId }: { conversationId: string }) => {
       if (sessionRef.current?.conversationId === conversationId) {
         cleanup();
         setNotice('Ваш доступ к групповому звонку отозван');
       }
-      setAvailableCall((value) => value?.conversationId === conversationId ? null : value);
     };
     const onDisconnect = () => {
       const active = Boolean(sessionRef.current) || joiningRef.current;
@@ -322,9 +320,47 @@ export function useGroupCall({ socket, currentUser, devices }: UseGroupCallOptio
       socket.off('group-call:access-revoked', onAccessRevoked);
       socket.off('disconnect', onDisconnect);
     };
-  }, [cleanup, closePeerMedia, createConnection, flushCandidates, removePeer, socket, updateSession]);
+  }, [cleanup, closePeerMedia, createConnection, flushCandidates, removePeer, selectedGroupId, socket, updateSession]);
 
   useEffect(() => () => cleanup(), [cleanup]);
+
+  useEffect(() => {
+    setCallStatus(null);
+    if (!socket || !selectedGroupId) return;
+    let active = true;
+    let revision = 0;
+    const update = (status: GroupCallStatus) => {
+      if (status.conversationId !== selectedGroupId) return;
+      revision += 1;
+      setCallStatus(status);
+    };
+    const refresh = () => {
+      const request = ++revision;
+      socket.timeout(5000).emit('group-call:get-status', { conversationId: selectedGroupId },
+        (error: Error | null, result?: GroupCallStatus & { ok: boolean }) => {
+          if (active && request === revision && !error && result?.ok) update(result);
+        });
+    };
+    const reset = () => {
+      revision += 1;
+      setCallStatus(null);
+    };
+    const onMembership = ({ conversationId, active }: { conversationId: string; active: boolean }) => {
+      if (conversationId === selectedGroupId && !active) reset();
+    };
+    socket.on('group-call:status', update);
+    socket.on('connection:ready', refresh);
+    socket.on('disconnect', reset);
+    socket.on('membership:updated', onMembership);
+    if (socket.connected) refresh();
+    return () => {
+      active = false;
+      socket.off('group-call:status', update);
+      socket.off('connection:ready', refresh);
+      socket.off('disconnect', reset);
+      socket.off('membership:updated', onMembership);
+    };
+  }, [selectedGroupId, socket]);
 
   return {
     session,
@@ -335,7 +371,7 @@ export function useGroupCall({ socket, currentUser, devices }: UseGroupCallOptio
     reconnectingPeers,
     notice,
     setNotice,
-    availableCall,
+    availableCall: callStatus?.conversationId === selectedGroupId ? callStatus?.call : null,
     joinCall,
     leaveCall,
     toggleMute,
